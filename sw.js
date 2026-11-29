@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'wm-shell-v109';
+const SHELL_CACHE = 'wm-shell-v110';
 const FALLBACK_CACHE = 'wm-fallback-v2';
 const TILES_CACHE = 'wm-tiles-v1';
 const MAX_CACHED_TILES = 15000;
@@ -17,7 +17,7 @@ self.addEventListener('message', (event) => {
   }
 });
 
-// Полный список ресурсов оболочки приложения (синхронизирован с index.html)
+// Полный список ресурсов оболочки приложения (синхронизирован с index.html и ленивыми модулями)
 const ASSETS_TO_CACHE = [
   './',
   'index.html',
@@ -30,6 +30,7 @@ const ASSETS_TO_CACHE = [
   'js/leaflet.js',
   'js/tile-retry.js',
   'js/config.js',
+  'js/i18n.js',
   'js/layerInspector.js',
   'js/geo.js',
   'js/cache.js',
@@ -48,6 +49,7 @@ const ASSETS_TO_CACHE = [
   'js/measure.js',
   'js/mapCircles.js',
   'js/quickMeasure.js',
+  'js/polygons.js',
   'js/rangeRing.js',
   'js/shadowHeight.js',
   'js/pdrEngine.js',
@@ -65,6 +67,7 @@ const ASSETS_TO_CACHE = [
   'js/clouds.js',
   'js/treePresets.js',
   'js/slice3d.js',
+  'js/slice3d-dev.js',
   'js/treePalette.js',
   'js/vectorRoads.js',
   'js/geotiff.js',
@@ -74,9 +77,14 @@ const ASSETS_TO_CACHE = [
   'js/emojiSvg.js',
   'js/colorPicker.js',
   'js/offlineArea.js',
+  'js/exportArea.js',
   'js/terrainOverlays.js',
   'js/appProfiles.js',
-  'js/main.js'
+  'js/main.js',
+  // Лениво подгружаемые модули 3D-редакторов и полёта
+  'js/treeEditor.js',
+  'js/birdEditor.js',
+  'js/birdFlight.js'
 ];
 
 self.addEventListener('install', (event) => {
@@ -254,6 +262,14 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET' || !url.startsWith('http') || req.headers.has('range') || url.includes('_wmchk=')) {
     return;
   }
+
+  // Полностью исключаем запросы к Supabase (отряд / чат / присутствие) из перехвата SW
+  try {
+    const parsedUrl = new URL(url);
+    if (parsedUrl.hostname.endsWith('supabase.co') || parsedUrl.hostname.endsWith('supabase.in')) {
+      return;
+    }
+  } catch (e) {}
 
   // 1. Навигация: Network-first с коротким таймаутом и фоллбэком на кэш
   if (req.mode === 'navigate') {
