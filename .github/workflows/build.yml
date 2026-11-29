@@ -34,8 +34,8 @@ jobs:
           [ -d fonts ] && cp -r fonts www/ 2>/dev/null || true
           [ -d data ] && cp -r data www/ 2>/dev/null || true
 
-          [ -d css ] && cp -r css/* www/css/ 2>/dev/null || true
-          [ -d js ] && cp -r js/* www/js/ 2>/dev/null || true
+          [ -d css ] && cp -r css/. www/css/ 2>/dev/null || true
+          [ -d js ] && cp -r js/. www/js/ 2>/dev/null || true
 
           cp *.css www/css/ 2>/dev/null || true
           cp *.js www/js/ 2>/dev/null || true
@@ -45,7 +45,7 @@ jobs:
       # 2. Инициализация Capacitor и Android проекта
       - name: Setup Project and Capacitor
         run: |
-          echo '{"name": "wikimapia-app", "version": "1.2.0"}' > package.json
+          echo '{"name": "wikimapia-app", "version": "1.3.0"}' > package.json
           npm install @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7 @capacitor/app@^7 @capacitor/assets@^3
 
           mkdir -p assets
@@ -73,7 +73,7 @@ jobs:
           npx cap add android
           npx capacitor-assets generate --android --iconBackgroundColor "#111827"
 
-          # Прописываем версию 1.2.0 и versionCode 120
+          # Прописываем версию 1.3.0 и versionCode 130
           python3 - << 'EOF'
           import re
 
@@ -81,8 +81,8 @@ jobs:
           with open(path, "r", encoding="utf-8") as f:
               content = f.read()
 
-          content = re.sub(r'versionCode\s*=?\s*1\b', 'versionCode 120', content, count=1)
-          content = re.sub(r'versionName\s*=?\s*"1\.0"', 'versionName "1.2.0"', content, count=1)
+          content = re.sub(r'versionCode\s*=?\s*1\b', 'versionCode 130', content, count=1)
+          content = re.sub(r'versionName\s*=?\s*"1\.0"', 'versionName "1.3.0"', content, count=1)
 
           with open(path, "w", encoding="utf-8") as f:
               f.write(content)
@@ -117,12 +117,16 @@ jobs:
               <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
               <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
 
+              <!-- Камера (опционально, для распознавания видов по фото в iNaturalist) -->
+              <uses-permission android:name="android.permission.CAMERA" />
+              <uses-feature android:name="android.hardware.camera" android:required="false" />
+
               <!-- Удержание процессора (WakeLock) и вибрация -->
               <uses-permission android:name="android.permission.WAKE_LOCK" />
               <uses-permission android:name="android.permission.VIBRATE" />
 
               <!-- Датчики -->
-              <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="true" />
+              <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="false" />
               <uses-feature android:name="android.hardware.sensor.compass" android:required="false" />
               <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="false" />
               <uses-feature android:name="android.hardware.sensor.stepcounter" android:required="false" />
@@ -161,10 +165,22 @@ jobs:
           import android.os.Build;
           import android.os.IBinder;
           import androidx.core.app.NotificationCompat;
+          import java.util.Arrays;
+          import java.util.HashSet;
+          import java.util.Locale;
+          import java.util.Set;
 
           public class TrackingForegroundService extends Service {
               private static final String CHANNEL_ID = "wikimv_tracking_channel";
               private static final int NOTIFICATION_ID = 2001;
+              private static final Set<String> RU_LANGS = new HashSet<>(Arrays.asList(
+                  "ru", "be", "kk", "ky", "uz", "tg", "tk", "hy", "az", "ka", "mo", "uk"
+              ));
+
+              private boolean isRuLocale() {
+                  String lang = Locale.getDefault().getLanguage();
+                  return lang != null && RU_LANGS.contains(lang.toLowerCase(Locale.ROOT));
+              }
 
               @Override
               public void onCreate() {
@@ -186,9 +202,13 @@ jobs:
                           ? getApplicationInfo().icon
                           : android.R.drawable.ic_menu_mylocation;
 
+                  String text = isRuLocale()
+                          ? "Фоновая запись GPS-трека и шагомера активна"
+                          : "Background GPS track and pedometer recording is active";
+
                   Notification notification = new NotificationCompat.Builder(this, CHANNEL_ID)
                           .setContentTitle("WikiMV")
-                          .setContentText("Фоновая запись GPS-трека и шагомера активна")
+                          .setContentText(text)
                           .setSmallIcon(iconRes)
                           .setContentIntent(pendingIntent)
                           .setOngoing(true)
@@ -230,12 +250,15 @@ jobs:
 
               private void createNotificationChannel() {
                   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                      boolean ru = isRuLocale();
                       NotificationChannel channel = new NotificationChannel(
                               CHANNEL_ID,
-                              "Запись GPS-трека",
+                              ru ? "Запись GPS-трека" : "GPS Track Recording",
                               NotificationManager.IMPORTANCE_LOW
                       );
-                      channel.setDescription("Уведомление о фоновой записи трека и навигации PDR");
+                      channel.setDescription(ru
+                              ? "Уведомление о фоновой записи трека и навигации PDR"
+                              : "Notification for background track recording and PDR navigation");
                       channel.setShowBadge(false);
                       NotificationManager nm = getSystemService(NotificationManager.class);
                       if (nm != null) {
@@ -250,11 +273,18 @@ jobs:
           cat << 'EOF' > android/app/src/main/java/com/wikimapia/viewer/MainActivity.java
           package com.wikimapia.viewer;
 
+          import android.app.Activity;
+          import android.app.NotificationManager;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.pm.PackageManager;
           import android.graphics.Color;
-          import android.os.Bundle;
+          import android.net.Uri;
           import android.os.Build;
-          import android.os.LocaleList;
-          import android.content.res.Configuration;
+          import android.os.Bundle;
+          import android.os.PowerManager;
+          import android.provider.Settings;
+          import android.util.Base64;
           import android.view.View;
           import android.view.WindowManager;
           import android.webkit.CookieManager;
@@ -262,26 +292,24 @@ jobs:
           import android.webkit.ServiceWorkerClient;
           import android.webkit.ServiceWorkerController;
           import android.webkit.ServiceWorkerWebSettings;
+          import android.webkit.URLUtil;
           import android.webkit.WebResourceRequest;
           import android.webkit.WebResourceResponse;
           import android.webkit.WebSettings;
-          import android.content.Intent;
-          import android.net.Uri;
-          import android.app.NotificationManager;
-          import android.content.pm.PackageManager;
           import androidx.activity.OnBackPressedCallback;
+          import androidx.activity.result.ActivityResultLauncher;
+          import androidx.activity.result.contract.ActivityResultContracts;
           import androidx.core.graphics.Insets;
           import androidx.core.view.ViewCompat;
           import androidx.core.view.WindowCompat;
           import androidx.core.view.WindowInsetsCompat;
           import androidx.core.view.WindowInsetsControllerCompat;
           import com.getcapacitor.BridgeActivity;
+          import java.io.OutputStream;
+          import java.nio.charset.StandardCharsets;
           import java.util.ArrayList;
           import java.util.List;
-          import java.util.Locale;
-          import android.os.PowerManager;
-          import android.provider.Settings;
-          import android.content.Context;
+          import org.json.JSONObject;
 
           public class MainActivity extends BridgeActivity {
               private static final int PERM_REQUEST_CODE = 1001;
@@ -289,19 +317,29 @@ jobs:
               private static final int PERM_NOTIF_CODE = 1003;
               private PowerManager.WakeLock wakeLock;
               private long lastPermRequestTime = 0L;
+              private byte[] pendingDownloadBytes;
+
+              private final ActivityResultLauncher<Intent> saveFileLauncher =
+                  registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                      final byte[] dataToWrite = pendingDownloadBytes;
+                      pendingDownloadBytes = null;
+                      if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null && dataToWrite != null) {
+                          final Uri uri = result.getData().getData();
+                          if (uri != null) {
+                              new Thread(() -> {
+                                  try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                                      if (os != null) {
+                                          os.write(dataToWrite);
+                                          os.flush();
+                                      }
+                                  } catch (Exception ignored) {}
+                              }).start();
+                          }
+                      }
+                  });
 
               @Override
               public void onCreate(Bundle savedInstanceState) {
-                  Locale ruLocale = new Locale("ru", "RU");
-                  Locale.setDefault(ruLocale);
-                  Configuration config = getResources().getConfiguration();
-                  if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                      config.setLocales(new LocaleList(ruLocale, new Locale("ru")));
-                  } else {
-                      config.locale = ruLocale;
-                  }
-                  getResources().updateConfiguration(config, getResources().getDisplayMetrics());
-
                   super.onCreate(savedInstanceState);
 
                   // Безопасные отступы от шторки, выреза камеры, нижней панели и клавиатуры (Android 15+)
@@ -470,6 +508,44 @@ jobs:
                                   }
                               });
                           }
+
+                          @JavascriptInterface
+                          public void saveDownloadedFile(String dataUrl, String fileName, String mimeType) {
+                              if (dataUrl == null || dataUrl.isEmpty()) return;
+                              try {
+                                  int commaIdx = dataUrl.indexOf(',');
+                                  if (commaIdx == -1) return;
+                                  String header = dataUrl.substring(0, commaIdx);
+                                  String payload = dataUrl.substring(commaIdx + 1);
+                                  final byte[] bytes = header.contains(";base64")
+                                          ? Base64.decode(payload, Base64.DEFAULT)
+                                          : Uri.decode(payload).getBytes(StandardCharsets.UTF_8);
+
+                                  String resolvedMime = mimeType;
+                                  if ((resolvedMime == null || resolvedMime.equals("*/*")) && header.startsWith("data:")) {
+                                      int semi = header.indexOf(';');
+                                      if (semi > 5) resolvedMime = header.substring(5, semi);
+                                  }
+                                  if (resolvedMime == null || resolvedMime.isEmpty()) {
+                                      resolvedMime = "application/octet-stream";
+                                  }
+                                  final String finalMime = resolvedMime;
+                                  final String finalName = (fileName != null && !fileName.isEmpty()) ? fileName : "wikimv_export";
+
+                                  runOnUiThread(() -> {
+                                      try {
+                                          pendingDownloadBytes = bytes;
+                                          Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                                          intent.addCategory(Intent.CATEGORY_OPENABLE);
+                                          intent.setType(finalMime);
+                                          intent.putExtra(Intent.EXTRA_TITLE, finalName);
+                                          saveFileLauncher.launch(intent);
+                                      } catch (Exception ignored) {
+                                          pendingDownloadBytes = null;
+                                      }
+                                  });
+                              } catch (Throwable ignored) {}
+                          }
                       }, "AndroidBridge");
                   }
 
@@ -522,6 +598,27 @@ jobs:
                   if (this.bridge != null && this.bridge.getWebView() != null) {
                       this.bridge.getWebView().setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
                           try {
+                              if (url != null && (url.startsWith("blob:") || url.startsWith("data:"))) {
+                                  final String fileName = URLUtil.guessFileName(url, contentDisposition, mimetype);
+                                  final String safeMime = (mimetype != null && !mimetype.isEmpty() && !mimetype.equals("application/octet-stream"))
+                                          ? mimetype
+                                          : "*/*";
+                                  String js = "(function(){"
+                                          + "fetch(" + JSONObject.quote(url) + ")"
+                                          + ".then(function(r){return r.blob();})"
+                                          + ".then(function(b){"
+                                          + "  var fr=new FileReader();"
+                                          + "  fr.onloadend=function(){"
+                                          + "    if(window.AndroidBridge && window.AndroidBridge.saveDownloadedFile){"
+                                          + "      window.AndroidBridge.saveDownloadedFile(fr.result, " + JSONObject.quote(fileName) + ", " + JSONObject.quote(safeMime) + ");"
+                                          + "    }"
+                                          + "  };"
+                                          + "  fr.readAsDataURL(b);"
+                                          + "}).catch(function(){});"
+                                          + "})();";
+                                  this.bridge.getWebView().evaluateJavascript(js, null);
+                                  return;
+                              }
                               Intent intent = new Intent(Intent.ACTION_VIEW);
                               intent.setData(Uri.parse(url));
                               startActivity(intent);
@@ -652,7 +749,7 @@ jobs:
             --ks-pass pass:${{ secrets.KEYSTORE_PASSWORD }} \
             --key-pass pass:${{ secrets.KEY_PASSWORD }} \
             --ks-key-alias ${{ secrets.KEY_ALIAS }} \
-            --out app/build/outputs/apk/release/wikiMV_1.2.0.apk \
+            --out app/build/outputs/apk/release/wikiMV_1.3.0.apk \
             app/build/outputs/apk/release/aligned.apk
 
       # 5. Проверка манифеста и версии прямо в логах GitHub
@@ -660,11 +757,11 @@ jobs:
         run: |
           cd android
           BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | tail -n 1)
-          $BUILD_TOOLS/aapt dump badging app/build/outputs/apk/release/wikiMV_1.2.0.apk | grep -E "package: name|sdkVersion"
+          $BUILD_TOOLS/aapt dump badging app/build/outputs/apk/release/wikiMV_1.3.0.apk | grep -E "package: name|sdkVersion"
 
       # 6. Выгрузка готового APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: WikiMV_1.2.0
-          path: android/app/build/outputs/apk/release/wikiMV_1.2.0.apk
+          name: WikiMV_1.3.0
+          path: android/app/build/outputs/apk/release/wikiMV_1.3.0.apk
