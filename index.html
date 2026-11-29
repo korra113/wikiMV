@@ -49,6 +49,7 @@
           'btn-mode-toggle': vis.mode !== false,
           'btn-measure': vis.measure !== false,
           'btn-quick-measure': vis.quickmeasure === true,
+          'btn-polygons': vis.polygons === true,
           'btn-add-marker': vis.marker === true,
           'btn-location': vis.location !== false,
           'btn-track-record': vis.trackrecord === true,
@@ -299,6 +300,7 @@
         <button id="btn-mode-toggle" class="floating-btn" title="Режим карты">✛</button>
         <button id="btn-measure" class="floating-btn" title="Линейка (измерение расстояний)">📏</button>
         <button id="btn-quick-measure" class="floating-btn" title="Быстрое измерение (2 точки)">📐</button>
+        <button id="btn-polygons" class="floating-btn" title="Полигоны (рисование областей)">⬠</button>
         <button id="btn-add-marker" class="floating-btn" title="Добавить метку">📍</button>
         <button id="btn-location" class="floating-btn" title="Моя геопозиция">🛰️</button>
         <button id="btn-track-record" class="floating-btn" title="Запись трека (GPS Logger)">⏺️</button>
@@ -355,6 +357,9 @@
           👁️ Показать на карте
         </button>
       </div>
+
+      <!-- Индикатор статуса загрузки и сети -->
+      <div id="search-status-bar" class="search-status-bar" hidden></div>
 
       <div id="search-results" class="search-results-list">
         <div class="muted">Введите от 2 символов для поиска…</div>
@@ -488,8 +493,12 @@
         <button class="modal-close-x" id="saved-coords-x">✕</button>
       </div>
 
-      <div id="saved-coords-list" class="saved-coords-list"></div>
+      <div class="search-input-wrap" style="margin-bottom:8px;">
+        <input type="text" id="saved-coords-search" class="styled-input" placeholder="Поиск по названию или координатам…" autocomplete="off">
+        <button type="button" id="saved-coords-search-clear" class="search-clear-btn" hidden>✕</button>
+      </div>
 
+      <div id="saved-coords-list" class="saved-coords-list"></div>
       <div class="saved-coords-io-row">
         <button type="button" id="saved-coords-export" class="btn btn-secondary saved-coords-io-btn">
           💾 Экспорт JSON
@@ -640,7 +649,13 @@
     <div class="modal-box modal-box-large">
       <div class="modal-header">
         <h3>⚙️ Настройки приложения</h3>
-        <button class="modal-close-x" id="modal-x">✕</button>
+        <div class="modal-header-actions">
+          <div class="lang-segmented" id="settings-lang-switch" role="group" aria-label="Язык интерфейса" translate="no">
+            <button type="button" class="lang-seg-btn" data-lang="ru" title="Русский">RU</button>
+            <button type="button" class="lang-seg-btn" data-lang="en" title="English">ENG</button>
+          </div>
+          <button class="modal-close-x" id="modal-x">✕</button>
+        </div>
       </div>
 
       <div class="modal-content-scroll">
@@ -2666,6 +2681,11 @@
                     <span class="toggle-switch"></span>
                   </label>
                   <label class="toggle-item">
+                    <span>⬠ Полигоны (рисование областей)</span>
+                    <input type="checkbox" id="toggle-qm-item-polygons" checked>
+                    <span class="toggle-switch"></span>
+                  </label>
+                  <label class="toggle-item">
                     <span>📏 Линейка / путь</span>
                     <input type="checkbox" id="toggle-qm-item-measure">
                     <span class="toggle-switch"></span>
@@ -2692,6 +2712,11 @@
                   <label class="toggle-item">
                     <span>📥 Офлайн-область (скачать участок)</span>
                     <input type="checkbox" id="toggle-qm-item-offlinearea" checked>
+                    <span class="toggle-switch"></span>
+                  </label>
+                  <label class="toggle-item">
+                    <span>🖼️ Экспорт карты (картинка, DEM, изолинии)</span>
+                    <input type="checkbox" id="toggle-qm-item-exportarea" checked>
                     <span class="toggle-switch"></span>
                   </label>
                   <label class="toggle-item">
@@ -2839,6 +2864,11 @@
                 <label class="toggle-item">
                   <span>📐 Кнопка «Быстрое измерение» (2 точки)</span>
                   <input type="checkbox" id="toggle-ui-quickmeasure">
+                  <span class="toggle-switch"></span>
+                </label>
+                <label class="toggle-item">
+                  <span>⬠ Кнопка «Полигоны» (рисование областей)</span>
+                  <input type="checkbox" id="toggle-ui-polygons">
                   <span class="toggle-switch"></span>
                 </label>
                 <label class="toggle-item">
@@ -3181,6 +3211,7 @@
             <div style="font-size: 13px; font-weight: 700; margin-bottom: 8px;">🧹 Очистка данных и сброс</div>
             <div style="display: flex; flex-direction: column; gap: 8px;">
               <button id="btn-open-offline-area" type="button" class="btn btn-primary" style="width: 100%; text-align: center;">📥 Скачать область для офлайн-работы</button>
+              <button id="btn-open-export-area" type="button" class="btn btn-secondary" style="width: 100%; text-align: center;">🖼️ Экспорт фрагмента карты (PNG / DEM / SVG)</button>
               <button id="btn-clear-tiles" type="button" class="btn btn-secondary" style="width: 100%; text-align: center;">🗑️ Память и гибкая очистка кэша</button>
               <button id="btn-reset-slice3d" type="button" class="btn btn-secondary" style="width: 100%; text-align: center;">🧊 Сбросить 3D-срез (вернуть стартовое меню пресетов)</button>
               <button id="btn-reset-all-settings" type="button" class="btn btn-danger-outline" style="width: 100%; text-align: center;">↺ Сбросить все настройки приложения по умолчанию</button>
@@ -3246,6 +3277,36 @@
             </div>
             <small class="hint-text" style="margin-top: 6px; display: block;">
               Кнопка <b>«Установить на телефон»</b> добавляет приложение на домашний экран прямо из браузера — оно будет работать в полноэкранном режиме и без интернета.
+            </small>
+          </div>
+        </details>
+        
+             <!-- 6. РАЗДЕЛ: ПОДДЕРЖАТЬ ПРОЕКТ -->
+        <details class="spoiler">
+          <summary class="spoiler-title">
+            <span>❤️ Поддержать</span>
+            <span class="chevron">▼</span>
+          </summary>
+          <div class="spoiler-body">
+            <div style="display: flex; flex-direction: column; gap: 8px;">
+              <a href="https://web.tribute.tg/d/Vdd"
+                 class="btn btn-primary btn-external-dl"
+                 target="_blank"
+                 rel="noopener noreferrer"
+                 style="text-align: center; text-decoration: none; display: flex; align-items: center; justify-content: center; gap: 6px; font-weight: 700;">
+                💎 Поддержать через Tribute ↗
+              </a>
+
+              <a href="https://boosty.to/sylar113/donate"
+                 class="btn btn-secondary btn-external-dl"
+                 target="_blank"
+                 rel="noopener noreferrer"
+                 style="text-align: center; text-decoration: none; display: flex; align-items: center; justify-content: center; gap: 6px; font-weight: 700;">
+                🧡 Поддержать на Boosty ↗
+              </a>
+            </div>
+            <small class="hint-text" style="margin-top: 6px; display: block;">
+              Если приложение оказалось полезным, вы можете поддержать его дальнейшее развитие.
             </small>
           </div>
         </details>
@@ -6991,6 +7052,128 @@
             </div>
           </details>
 
+          <!-- 2.6 Снежный покров (Open-Meteo + рельеф) -->
+          <details class="dem-hud-spoiler sub-spoiler" id="spoiler-to-snow">
+            <summary class="dem-hud-spoiler-summary sub-spoiler-title">
+              <div class="dem-hud-spoiler-left">
+                <span>❄️ Снежный покров (прогноз)</span>
+                <span id="to-snow-badge" class="dem-hud-badge-mini">Выкл</span>
+              </div>
+              <div class="dem-hud-spoiler-right">
+                <button type="button" id="btn-to-snow-quick" class="dem-hud-switch-btn">Вкл</button>
+                <span class="chevron">▼</span>
+              </div>
+            </summary>
+            <div class="dem-hud-spoiler-body">
+              <label class="toggle-item" style="margin: 0;">
+                <div>
+                  <span style="font-size: 11px; font-weight: 700;">Актуальный снег и прогноз на 4 дня</span>
+                  <small class="hint-text">Open-Meteo (snow_depth, T°, осадки) + высота, уклон, склоны и лес</small>
+                </div>
+                <input type="checkbox" id="to-snow-enable">
+                <span class="toggle-switch"></span>
+              </label>
+
+              <div id="to-snow-sub" class="dem-sub-dimmable is-disabled">
+                <div id="to-snow-wx-info" class="to-mini-info" style="margin-bottom: 6px;">
+                  Снег: ожидание данных Open-Meteo…
+                </div>
+
+                <!-- Слайдер прогноза вперёд -->
+                <div class="dem-hud-row" style="margin-bottom: 4px;">
+                  <label for="to-snow-forecast-hours">
+                    <span>Прогноз на ближайшее будущее:</span>
+                    <b id="to-snow-forecast-val" style="color: var(--accent);">Сейчас</b>
+                  </label>
+                  <input type="range" id="to-snow-forecast-hours" min="0" max="96" step="1" value="0" class="styled-range">
+                </div>
+
+                <div class="to-chips-row" style="margin-bottom: 8px;">
+                  <button type="button" class="to-flood-chip to-snow-time-chip active" data-h="0">Сейчас</button>
+                  <button type="button" class="to-flood-chip to-snow-time-chip" data-h="12">+12ч</button>
+                  <button type="button" class="to-flood-chip to-snow-time-chip" data-h="24">+24ч</button>
+                  <button type="button" class="to-flood-chip to-snow-time-chip" data-h="48">+48ч</button>
+                  <button type="button" class="to-flood-chip to-snow-time-chip" data-h="72">+72ч</button>
+                  <button type="button" class="to-flood-chip to-snow-time-chip" data-h="96">+96ч</button>
+                </div>
+
+                <!-- Слайдер плавного заполнения или оттайки местности -->
+                <div class="dem-hud-row" style="margin-bottom: 2px;">
+                  <label for="to-snow-balance">
+                    <span>Оттайка ⟷ Заполнение снегом:</span>
+                    <b id="to-snow-balance-val" style="color: var(--accent);">0 см (прогноз)</b>
+                  </label>
+                  <input type="range" id="to-snow-balance" min="-30" max="40" step="0.5" value="0" class="styled-range">
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                  <small class="hint-text" style="margin: 0; font-size: 9.5px;">Южные склоны тают первыми, овраги и пики — последними</small>
+                  <button type="button" id="btn-to-snow-balance-zero" class="btn-link" style="font-size: 10px;">↺ 0 см</button>
+                </div>
+
+                <details class="dem-hud-spoiler sub-spoiler" style="margin-top: 6px;">
+                  <summary class="dem-hud-spoiler-summary sub-spoiler-title">
+                    <div class="dem-hud-spoiler-left"><span>⚙️ Точная настройка рельефа и вида</span></div>
+                    <div class="dem-hud-spoiler-right"><span class="chevron">▼</span></div>
+                  </summary>
+                  <div class="dem-hud-spoiler-body">
+                    <div class="dem-hud-grid-2">
+                      <div class="dem-hud-row" style="margin: 0;">
+                        <label for="to-snow-min-cm"><span>Мин. порог:</span><b id="to-snow-min-cm-val">1.0 см</b></label>
+                        <input type="range" id="to-snow-min-cm" min="0.5" max="20" step="0.5" value="1.0" class="styled-range">
+                      </div>
+                      <div class="dem-hud-row" style="margin: 0;">
+                        <label for="to-snow-relief-str"><span>Влияние рельефа:</span><b id="to-snow-relief-str-val">100%</b></label>
+                        <input type="range" id="to-snow-relief-str" min="0" max="150" step="5" value="100" class="styled-range">
+                      </div>
+                    </div>
+
+                    <label class="toggle-item" style="margin-top: 6px;">
+                      <div>
+                        <span style="font-size: 10.5px; font-weight: 700;">🌲 Учитывать полог леса</span>
+                        <small class="hint-text">Кроны тормозят весеннее таяние и задерживают порошу</small>
+                      </div>
+                      <input type="checkbox" id="to-snow-use-forest" checked>
+                      <span class="toggle-switch"></span>
+                    </label>
+
+                    <label class="toggle-item" style="margin-top: 4px;">
+                      <div><span style="font-size: 10.5px; font-weight: 700;">🌊 Скрывать на открытой воде</span></div>
+                      <input type="checkbox" id="to-snow-hide-water" checked>
+                      <span class="toggle-switch"></span>
+                    </label>
+
+                    <div class="dem-hud-grid-2" style="margin-top: 6px;">
+                      <div class="form-group" style="margin: 0;">
+                        <label for="to-snow-shallow-color">Пороша / тонкий:</label>
+                        <input type="color" id="to-snow-shallow-color" value="#38bdf8" class="styled-color-picker">
+                      </div>
+                      <div class="form-group" style="margin: 0;">
+                        <label for="to-snow-color">Глубокий снег:</label>
+                        <input type="color" id="to-snow-color" value="#e0f2fe" class="styled-color-picker">
+                      </div>
+                    </div>
+
+                    <div class="dem-hud-grid-2" style="margin-top: 6px;">
+                      <div class="dem-hud-row" style="margin: 0;">
+                        <label for="to-snow-opacity"><span>Прозрачность:</span><b id="to-snow-opacity-val">72%</b></label>
+                        <input type="range" id="to-snow-opacity" min="10" max="100" step="5" value="72" class="styled-range">
+                      </div>
+                      <div class="form-group" style="margin: 0;">
+                        <label for="to-snow-blend">Смешивание:</label>
+                        <select id="to-snow-blend" class="styled-select">
+                          <option value="normal" selected>Normal</option>
+                          <option value="screen">Screen (свечение)</option>
+                          <option value="overlay">Overlay</option>
+                          <option value="multiply">Multiply</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                </details>
+              </div>
+            </div>
+          </details>
+
         </div>
       </details>
 
@@ -9906,6 +10089,7 @@
   <script src="js/leaflet.js"></script>
   <script src="js/tile-retry.js"></script>
   <script src="js/config.js"></script>
+  <script src="js/i18n.js"></script>
   <script src="js/layerInspector.js"></script>
   <script src="js/geo.js"></script>
   <script src="js/cache.js"></script>
@@ -9927,6 +10111,7 @@
   <script src="js/measure.js"></script>
   <script src="js/mapCircles.js"></script>
   <script src="js/quickMeasure.js"></script>
+   <script src="js/polygons.js"></script>
   <script src="js/rangeRing.js"></script>
   <script src="js/shadowHeight.js"></script>
   <!-- ПОДКЛЮЧАЕМ ДВИЖОК ШАГОМЕРА PDR: -->
@@ -9950,6 +10135,8 @@
   <!-- 2. Основной движок 3D-среза -->
   <script src="js/slice3d.js"></script>
 
+  <script src="js/slice3d-dev.js"></script>
+
   <!-- 3. Редактор и палитра (встраиваются в готовый WM.slice3d) -->
    
   <script src="js/treePalette.js"></script>
@@ -9963,6 +10150,7 @@
   <script src="js/emojiSvg.js"></script>
   <script src="js/colorPicker.js"></script>
   <script src="js/offlineArea.js"></script>
+  <script src="js/exportArea.js"></script>
   <script src="js/terrainOverlays.js"></script>
 
   <script src="js/appProfiles.js"></script>
