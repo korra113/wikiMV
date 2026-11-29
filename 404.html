@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <title>Переадресация…</title>
+  <script>
+    (function () {
+      var path = window.location.pathname;
+      var match = path.match(/^\/wikimv(\/.*)?$/i);
+
+      // Срабатывает только для любых регистров /wikimv и /wikimv/...
+      // Если уже открыт правильный /wikiMV/..., редирект не зацикливается
+      if (match && !/^\/wikiMV(\/|$)/.test(path)) {
+        var rest = match[1] || '/';
+        var target = 'https://korra113.github.io/wikiMV' + rest + window.location.search + window.location.hash;
+        window.location.replace(target);
+      }
+    })();
+  </script>
+</head>
+<body>
+  <p>Страница не найдена. Если вы искали приложение WikiMV, перейдите по ссылке:
+    <a href="https://korra113.github.io/wikiMV/">https://korra113.github.io/wikiMV/</a>
+  </p>
+</body>
+</html>
