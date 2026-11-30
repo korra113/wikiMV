@@ -6,6 +6,15 @@
   let cur = null, tab = 'info', lb = { list: [], i: 0 };
   let editingKeys = [], editingActiveIndex = 0;
 
+  function uiLocale() {
+    if (typeof window.uiLocale === 'function') return window.uiLocale();
+    let lang = 'ru';
+    try {
+      lang = (WM.i18n && WM.i18n.lang) || localStorage.getItem('wm_lang') || 'ru';
+    } catch (e) {}
+    return lang === 'en' ? 'en-US' : (lang === 'ru' ? 'ru-RU' : lang);
+  }
+
   function escapeHtml(str) {
     if (!str) return '';
     return String(str).replace(/[&<>"']/g, m => ({
