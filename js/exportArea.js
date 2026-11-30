@@ -943,23 +943,74 @@
   function encodeContoursGeoJson(contourRes) {
     const features = [];
     for (const tr of contourRes.tracks) {
+      const typeCode = tr.isHalfStep ? 'form' : (tr.isMajor ? 'major' : 'index');
+      const typeLabel = tr.isHalfStep ? 'полугоризонталь' : (tr.isMajor ? 'основная' : 'обычная');
       for (const poly of tr.polylines) {
         if (poly.length < 2) continue;
         features.push({
           type: 'Feature',
           properties: {
+            name: `${tr.elevation} м`,
+            description: `Высота изолинии: ${tr.elevation} м (${typeLabel})`,
             elevation: tr.elevation,
             isMajor: tr.isMajor,
-            type: tr.isHalfStep ? 'form' : (tr.isMajor ? 'major' : 'index')
+            type: typeCode
           },
           geometry: {
             type: 'LineString',
-            coordinates: poly.map(p => [+p.lng.toFixed(6), +p.lat.toFixed(6)])
+            coordinates: poly.map(p => [+p.lng.toFixed(6), +p.lat.toFixed(6), tr.elevation])
           }
         });
       }
     }
     return new Blob([JSON.stringify({ type: 'FeatureCollection', features })], { type: 'application/geo+json;charset=utf-8' });
+  }
+
+  function encodeContoursKml(contourRes, areaName, demCfg) {
+    const strokeHex = (demCfg && demCfg.contourPalette === 'sepia') ? '#78350f' : ((demCfg && demCfg.contourColor) || '#47370a');
+    const baseW = (demCfg && demCfg.contourWidth) ? Math.min(4, Math.max(0.6, demCfg.contourWidth)) : 1.5;
+    const toKmlColor = (hex, alpha) => {
+      const [r, g, b] = hexRgb(hex);
+      const a = clamp(Math.round(alpha * 255), 0, 255);
+      const h2 = v => v.toString(16).padStart(2, '0');
+      return `${h2(a)}${h2(b)}${h2(g)}${h2(r)}`;
+    };
+
+    const parts = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<kml xmlns="http://www.opengis.net/kml/2.2">',
+      '<Document>',
+      `<name>${esc(areaName || 'Изолинии')}</name>`,
+      `<Style id="ct_major"><LineStyle><color>${toKmlColor(strokeHex, 1.0)}</color><width>${(baseW * 1.6).toFixed(2)}</width></LineStyle></Style>`,
+      `<Style id="ct_index"><LineStyle><color>${toKmlColor(strokeHex, 0.85)}</color><width>${baseW.toFixed(2)}</width></LineStyle></Style>`,
+      `<Style id="ct_form"><LineStyle><color>${toKmlColor(strokeHex, 0.55)}</color><width>${(baseW * 0.65).toFixed(2)}</width></LineStyle></Style>`
+    ];
+
+    for (const tr of contourRes.tracks) {
+      const styleId = tr.isHalfStep ? 'ct_form' : (tr.isMajor ? 'ct_major' : 'ct_index');
+      const typeCode = tr.isHalfStep ? 'form' : (tr.isMajor ? 'major' : 'index');
+      const typeLabel = tr.isHalfStep ? 'Полугоризонталь' : (tr.isMajor ? 'Основная' : 'Обычная');
+
+      for (const poly of tr.polylines) {
+        if (poly.length < 2) continue;
+        const coordsStr = poly
+          .map(p => `${p.lng.toFixed(6)},${p.lat.toFixed(6)},${tr.elevation}`)
+          .join(' ');
+
+        parts.push(
+          '<Placemark>',
+          `<name>${esc(tr.elevation + ' м')}</name>`,
+          `<description>${esc(`Высота изолинии: ${tr.elevation} м\nТип: ${typeLabel}`)}</description>`,
+          `<styleUrl>#${styleId}</styleUrl>`,
+          `<ExtendedData><Data name="elevation"><value>${tr.elevation}</value></Data><Data name="type"><value>${typeCode}</value></Data></ExtendedData>`,
+          `<LineString><tessellate>1</tessellate><coordinates>${coordsStr}</coordinates></LineString>`,
+          '</Placemark>'
+        );
+      }
+    }
+
+    parts.push('</Document>', '</kml>');
+    return new Blob([parts.join('\n')], { type: 'application/vnd.google-earth.kml+xml;charset=utf-8' });
   }
 
   function encodeContoursGpx(contourRes, areaName) {
@@ -1717,7 +1768,10 @@ async function renderArtisticCanopyRasters(outCtx, metrics, signal, onStep) {
     onProgress && onProgress(95, 'Формирование файла…');
     const fmt = opts.contourFormat || 'geojson';
     let blob, ext;
-    if (fmt === 'gpx') {
+    if (fmt === 'kml') {
+      blob = encodeContoursKml(contourRes, `Изолинии ${stepM}м`, demCfg);
+      ext = 'kml';
+    } else if (fmt === 'gpx') {
       blob = encodeContoursGpx(contourRes, `Изолинии ${stepM}м`);
       ext = 'gpx';
     } else if (fmt === 'svg') {
@@ -2230,6 +2284,7 @@ async function renderArtisticCanopyRasters(outCtx, metrics, signal, onStep) {
             <label>Формат изолиний</label>
             <select id="ea-ct-fmt" ${isExporting ? 'disabled' : ''}>
               <option value="geojson" ${uiOpts.contourFormat === 'geojson' ? 'selected' : ''}>GeoJSON (.geojson) — векторы с высотами для ГИС</option>
+              <option value="kml" ${uiOpts.contourFormat === 'kml' ? 'selected' : ''}>KML (.kml) — для SAS.Планета и Google Earth</option>
               <option value="gpx" ${uiOpts.contourFormat === 'gpx' ? 'selected' : ''}>GPX (.gpx) — треки для навигаторов и OsmAnd</option>
               <option value="svg" ${uiOpts.contourFormat === 'svg' ? 'selected' : ''}>SVG (.svg) — чистая векторная графика для печати</option>
             </select>
