@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'wm-shell-v110';
+const SHELL_CACHE = 'wm-shell-v111';
 const FALLBACK_CACHE = 'wm-fallback-v2';
 const TILES_CACHE = 'wm-tiles-v1';
 const MAX_CACHED_TILES = 15000;
