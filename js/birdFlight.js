@@ -423,10 +423,16 @@
       return false;
     };
 
+    const customTop = typeof src.getTopAt === 'function' ? src.getTopAt : (typeof src.topAt === 'function' ? src.topAt : null);
+
     W.topAt = (x, z, yRef) => {
-      let t = W.height(x, z);
-      const a = bucket(x, z) || EMPTY;
       if (yRef === undefined) yRef = Infinity;
+      let t = W.height(x, z);
+      if (customTop) {
+        const ct = customTop(x, z, yRef);
+        if (ct <= yRef && ct > t) t = ct;
+      }
+      const a = bucket(x, z) || EMPTY;
       for (let i = 0; i < a.length; i++) {
         const c = a[i]; let ty = -Infinity;
         if (c.type === 'sphere') {
@@ -624,15 +630,20 @@
     }
     return out;
   }
-  function resolveRecipe(src) {
-    if (src && typeof src === 'object') return src;
+  function resolveRecipeEntry(src) {
+    if (src && typeof src === 'object') return { id: null, recipe: src };
     const id = String(src || ''), list = listBirds();
-    let f = list.find(b => b.id === id); if (f) return f.get();
-    if (!id.includes(':')) { f = list.find(b => b.id === 'def:' + id); if (f) return f.get(); }
+    let f = list.find(b => b.id === id);
+    if (!f && !id.includes(':')) f = list.find(b => b.id === 'def:' + id);
+    if (f) return { id: f.id, recipe: f.get() };
     if (WM.birdEditor && typeof WM.birdEditor.getRecipe === 'function' && !src) {
-      try { const r = WM.birdEditor.getRecipe(); if (r && r.body) return r; } catch (e) {}
+      try { const r = WM.birdEditor.getRecipe(); if (r && r.body) return { id: '__cur', recipe: r }; } catch (e) {}
     }
-    return list.length ? list[0].get() : null;
+    return list.length ? { id: list[0].id, recipe: list[0].get() } : null;
+  }
+  function resolveRecipe(src) {
+    const e = resolveRecipeEntry(src);
+    return e ? e.recipe : null;
   }
 
   function loadBird(Core, recipe, opts) {
@@ -898,6 +909,19 @@
     const lenM = geo.lenM, hC = geo.hC, fs = geo.fs, samples = geo.samples;
     const boundR = geo.boundR || (Math.max(geo.halfSpan, lenM * 0.6) + geo.rb);
     const jump = 5.5 * (V0 / 14);
+    // Запас для поиска опоры: птица могла чуть утонуть в плоскости скалы
+    const supTol = Math.max(0.6 * hC, 0.35 * lenM);
+
+    // Устойчивая проверка «можно ли сесть»: одна фасетная нормаль на шумной скале врёт,
+    // поэтому дополнительно смотрим уклон по площадке вокруг лап
+    function flatEnough(x, z, sup) {
+      world.normal(x, z, nTmp);
+      if (nTmp[1] > 0.72) return true;
+      const e = Math.max(geo.rb * 1.2, 0.3 * lenM), ref = sup + 0.6 * lenM;
+      const gx = (world.topAt(x + e, z, ref) - world.topAt(x - e, z, ref)) / (2 * e);
+      const gz = (world.topAt(x, z + e, ref) - world.topAt(x, z - e, ref)) / (2 * e);
+      return 1 / Math.sqrt(1 + gx * gx + gz * gz) > 0.72;
+    }
     S.V0 = V0;
 
     function orient() {
@@ -930,7 +954,7 @@
             y - world.topAt(x, z - edgeD, Infinity)
           );
           const tooNarrow = drop > 0.75 * lenM;
-          const badSurface = !world.canLand(x, z) || nTmp[1] <= 0.72 || tooNarrow;
+          const badSurface = !world.canLand(x, z) || !flatEnough(x, z, y) || tooNarrow;
           const blocked = world.hasColliderNear(x, y + hC + probeR + 0.08, z, probeR);
           const score = (1 - nTmp[1]) * 80 + (badSurface ? 200 : 0) + (blocked ? 150 : 0) + Math.abs(da) * 12 + k * 2;
           if (score < bs) { bs = score; best = { tx: x, tz: z, ty: y, ok: !badSurface && !blocked }; }
@@ -984,7 +1008,7 @@
 
     // Мягкие 7-сферные коллизии без отскоков/ударов
     function collide() {
-      const hC0 = world.height(S.pos[0], S.pos[2]);
+      const hC0 = world.topAt(S.pos[0], S.pos[2], Infinity);
       if (S.pos[1] - hC0 > Math.max(boundR * 3.0, geo.halfSpan * 3.0, 5.0) &&
           !world.hasColliderNear(S.pos[0], S.pos[1], S.pos[2], boundR + 0.25)) {
         return false;
@@ -1018,7 +1042,7 @@
 
     function stepAir(dt, inp) {
       const landing = S.state === 'landing', takeoff = S.state === 'takeoff';
-      let sup = world.topAt(S.pos[0], S.pos[2], S.pos[1] + 0.25 * hC);
+      let sup = world.topAt(S.pos[0], S.pos[2], S.pos[1] + supTol)
       S.agl = S.pos[1] - sup;
       S.hAgl = S.agl - hC;
       const s = S.speed;
@@ -1147,7 +1171,7 @@
 
       S.touching = false;
       if (travel * 0.5 + boundR < 20.0 &&
-          Math.min(S.pos[1], ny) - Math.max(world.height(S.pos[0], S.pos[2]), world.height(nx, nz)) > clearAlt &&
+          Math.min(S.pos[1], ny) - Math.max(world.topAt(S.pos[0], S.pos[2], Infinity), world.topAt(nx, nz, Infinity)) > clearAlt &&
           !world.hasColliderNear((S.pos[0] + nx) * 0.5, (S.pos[1] + ny) * 0.5, (S.pos[2] + nz) * 0.5, boundR + travel * 0.5 + 0.5)) {
         S.pos[0] = nx; S.pos[1] = ny; S.pos[2] = nz;
       } else {
@@ -1174,15 +1198,16 @@
       S.rel[2] = rx * F[0] + ry * F[1] + rz * F[2];
 
       // Посадка: плавная по F/E или быстрая автоматическая на подходящую поверхность
-      sup = world.topAt(S.pos[0], S.pos[2], S.pos[1] + 0.25 * hC);
+      sup = world.topAt(S.pos[0], S.pos[2], S.pos[1] + supTol);
       const feetH = S.pos[1] - sup - hC;
       if (!takeoff && (feetH <= 0.08 * lenM || (S.touching && feetH <= (landing ? 0.32 : 0.22) * lenM))) {
-        world.normal(S.pos[0], S.pos[2], nTmp);
         const horiz = Math.hypot(S.vel[0], S.vel[2]);
-        const ok = nTmp[1] > 0.72 && world.canLand(S.pos[0], S.pos[2]);
+        const ok = flatEnough(S.pos[0], S.pos[2], sup) && world.canLand(S.pos[0], S.pos[2]);
+        if (window.BF_DEBUG) console.log('[bf land?]', { feetH, ny: nTmp[1], ok, horizV0: horiz / V0, flap: inp.flap, dive: inp.dive, pitchDeg: S.pitch / DEG, vyV0: S.vel[1] / V0, touching: S.touching, landing });
         if (landing && ok) {
           enterGround();
-        } else if (!landing && ok && !inp.flap && !inp.dive && S.pitch > -42 * DEG && S.vel[1] > -0.75 * V0 && (horiz < 0.85 * V0 || S.touching)) {
+        } else if (!landing && ok && !inp.flap && !inp.dive && S.pitch > -42 * DEG && S.vel[1] > -0.75 * V0 &&
+                   (horiz < 0.85 * V0 || S.touching || feetH <= 0.02 * lenM)) {
           enterGround();
         } else if (landing && !ok) {
           S.state = 'fly'; S.landSpot = null; S.vel[1] = Math.max(S.vel[1], 3.2);
@@ -2038,6 +2063,8 @@
 .bf-touch{position:absolute;left:0;right:0;bottom:0;height:0;pointer-events:none;z-index:3}
 .bf-tb{position:absolute;pointer-events:auto;width:60px;height:60px;border-radius:50%;background:rgba(10,16,24,.58);border:1px solid rgba(255,255,255,.28);color:#fff;font:600 11px system-ui;display:flex;align-items:center;justify-content:center;text-align:center;touch-action:none}
 .bf-tb.act{background:#f2b84b;color:#1a1408;border-color:#f2b84b}
+.bf-rec{position:absolute;left:50%;transform:translateX(-50%);top:calc(max(12px,env(safe-area-inset-top)) + 34px);padding:5px 13px;border-radius:99px;background:rgba(165,22,26,.88);backdrop-filter:blur(6px);border:1px solid rgba(255,140,140,.55);color:#fff;font-weight:700;font-size:12px;pointer-events:none;display:none;z-index:5;white-space:nowrap;font-variant-numeric:tabular-nums}
+.bf-rec.on{display:block}
 @media (pointer:coarse){.bf-help{display:none!important}.bf-ret{display:none}}
 `;
 
@@ -2054,6 +2081,8 @@
   // ===========================================================================
   const DEFAULTS = {
     container: null,
+    onToggleRecord: null,
+    onScreenshot: null,
     overlay: false,
     gl: null,
     manualStep: false,
@@ -2132,7 +2161,7 @@
 
     // --- Состояние инициализации ---
     let Core = getCore(opts);
-    let G = null, anim = null, sim = null, curRecipe = null;
+    let G = null, anim = null, sim = null, curRecipe = null, curBirdId = null;
     let paused = false, running = true, ctxLost = false;
     const streaks = createStreaks(130);
 
@@ -2229,7 +2258,7 @@
       else lockPointer();
     };
 
-    const GAME_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyC', 'ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight', 'KeyQ', 'KeyE', 'KeyF', 'KeyG', 'KeyV', 'KeyR', 'KeyH', 'KeyL', 'KeyP', 'Escape']);
+    const GAME_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'KeyC', 'ControlLeft', 'ControlRight', 'ShiftLeft', 'ShiftRight', 'KeyQ', 'KeyE', 'KeyF', 'KeyG', 'KeyV', 'KeyR', 'KeyH', 'KeyL', 'KeyP', 'KeyO', 'KeyI', 'Escape']);
     const onKeyDown = e => {
       if (!running) return;
       const t = e.target && e.target.tagName;
@@ -2248,6 +2277,23 @@
         case 'KeyH': toggleHelp(); break;
         case 'KeyL': togglePointerLock(); break;
         case 'KeyP': togglePause(); break;
+        case 'KeyO':
+          if (opts.onToggleRecord) opts.onToggleRecord();
+          else showToast('Запись видео доступна при полёте над 3D-срезом', 2.0);
+          break;
+        case 'KeyI':
+          if (opts.onScreenshot) opts.onScreenshot();
+          else if (canvas) {
+            renderer && renderer.render && stepSimulation(0);
+            const a = document.createElement('a');
+            a.href = canvas.toDataURL('image/png');
+            a.download = 'birdflight.png';
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            showToast('📷 Скриншот сохранён', 1.6);
+          }
+          break;
         case 'Escape':
           if (document.pointerLockElement) document.exitPointerLock();
           else if (setPanel.classList.contains('open')) { setPanel.classList.remove('open'); updateCursorClass(); }
@@ -2407,6 +2453,9 @@
     const toastEl = document.createElement('div');
     toastEl.className = 'bf-toast';
     root.appendChild(toastEl);
+    const recEl = document.createElement('div');
+    recEl.className = 'bf-rec';
+    root.appendChild(recEl);
     let toastT = 0, lastMsg = '';
     function showToast(txt, sec) {
       if (!txt) { toastEl.classList.remove('on'); toastT = 0; return; }
@@ -2511,7 +2560,7 @@
       helpEl.className = 'bf-help';
       helpEl.innerHTML =
         '<kbd>W</kbd>/<kbd>S</kbd> скорость · <kbd>A</kbd>/<kbd>D</kbd> крен · <kbd>Space</kbd> взмах/взлёт · <kbd>Shift</kbd> рывок · <kbd>C</kbd> пике<br>' +
-        'Мышь — курс и тангаж (<kbd>ЛКМ</kbd> курсор / управление) · <kbd>ПКМ</kbd> осмотр · <kbd>G</kbd>/<kbd>Q</kbd> парение · <kbd>F</kbd>/<kbd>E</kbd> посадка · <kbd>V</kbd>/колесо камера · <kbd>H</kbd> справка · <kbd>Esc</kbd> выход';
+        'Мышь — курс и тангаж (<kbd>ЛКМ</kbd> курсор / управление) · <kbd>ПКМ</kbd> осмотр · <kbd>G</kbd>/<kbd>Q</kbd> парение · <kbd>F</kbd>/<kbd>E</kbd> посадка · <kbd>O</kbd> видео · <kbd>I</kbd> скрин 200% · <kbd>H</kbd> справка · <kbd>Esc</kbd> выход';
       root.appendChild(helpEl);
 
       windEl = document.createElement('canvas');
@@ -2591,7 +2640,7 @@
       if (opts.recipe) {
         const o0 = document.createElement('option');
         o0.value = '__cur';
-        o0.textContent = '✨ ' + (G ? G.name : (opts.recipe.name || 'Текущая'));
+        o0.textContent = '✨ ' + (opts.recipe.name || 'Текущая');
         sel.appendChild(o0);
       }
       birds.forEach(b => {
@@ -2601,10 +2650,11 @@
         o.value = b.id; o.textContent = b.name;
         g.appendChild(o);
       });
-      if (opts.recipe && curRecipe === opts.recipe) sel.value = '__cur';
+      if (curBirdId && [...sel.options].some(o => o.value === curBirdId)) sel.value = curBirdId;
+      else if (opts.recipe && curRecipe === opts.recipe) sel.value = '__cur';
       else if (opts.bird && [...sel.options].some(o => o.value === opts.bird)) sel.value = opts.bird;
       sel.onchange = () => {
-        api.setBird(sel.value === '__cur' ? opts.recipe : sel.value);
+        api.setBird(sel.value);
         sel.blur();
       };
       addRow('Модель', sel);
@@ -3029,6 +3079,12 @@
         updateHud(d);
         return camInfo;
       },
+      toast(txt, sec) { showToast(txt, sec); },
+      setRecordStatus(txt) {
+        if (!recEl) return;
+        if (txt) { recEl.textContent = txt; recEl.classList.add('on'); }
+        else { recEl.textContent = ''; recEl.classList.remove('on'); }
+      },
       draw(glArg, ctx) {
         if (!running || !sim || !G) return;
         const targetGL = glArg || (birdGL ? birdGL.gl : null);
@@ -3059,7 +3115,23 @@
       },
       setBird(src, keepSettings) {
         if (!Core) return;
-        const rec = typeof src === 'number' ? (listBirds()[src] && listBirds()[src].get()) : resolveRecipe(src);
+        let rec = null, nextId = curBirdId;
+        if (src === '__cur') {
+          rec = opts.recipe;
+          nextId = '__cur';
+        } else if (typeof src === 'number') {
+          const entry = listBirds()[src];
+          if (entry) { rec = entry.get(); nextId = entry.id; }
+        } else if (src && typeof src === 'object') {
+          rec = src;
+          if (!keepSettings) {
+            opts.recipe = src;
+            nextId = '__cur';
+          }
+        } else {
+          const entry = resolveRecipeEntry(src);
+          if (entry) { rec = entry.recipe; nextId = entry.id; }
+        }
         if (!rec) return;
         try {
           const hadSim = !!sim;
@@ -3067,6 +3139,7 @@
             pos: sim.pos.slice(), yaw: sim.yaw, state: sim.state,
             vel: sim.vel.slice(), speed: sim.speed, pitch: sim.pitch, roll: sim.roll
           } : null;
+          curBirdId = nextId;
           initBird(rec);
           if (keep) {
             Object.assign(sim, {
@@ -3147,7 +3220,17 @@
     function finishInit(core) {
       if (!running) return;
       Core = core;
-      const recipe = opts.recipe || resolveRecipe(opts.bird || ('def:' + opts.preset));
+      let recipe = null;
+      if (opts.recipe) {
+        recipe = opts.recipe;
+        curBirdId = '__cur';
+      } else {
+        const entry = resolveRecipeEntry(opts.bird || ('def:' + opts.preset));
+        if (entry) {
+          recipe = entry.recipe;
+          curBirdId = entry.id;
+        }
+      }
       if (!recipe) { fail(new Error('Нет рецепта птицы')); return; }
       initBird(recipe);
       refreshSettings();
