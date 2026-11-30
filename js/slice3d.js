@@ -4036,7 +4036,7 @@ function carveRockRelief(S, area, opt) {
 
   function buildBuildingsMesh(buildingFeatures, area, S, heightScale = 1.0) {
     if (!buildingFeatures || !buildingFeatures.length) return null;
-    const pos = [], nrm = [], roof = [], meta = [];      // <-- добавили meta
+    const pos = [], nrm = [], roof = [], meta = [], polys = [];
 
     const getH = (wx, wz) => {
       const u = clamp(wx / S.W + 0.5, 0, 1), v = clamp(wz / S.H + 0.5, 0, 1);
@@ -4049,9 +4049,6 @@ function carveRockRelief(S, area, opt) {
       return (h - S.hMin) * (S.zEff || 1.0);
     };
 
-    const halfW = S.W * 0.5 + 5.0;
-    const halfH = S.H * 0.5 + 5.0;
-
     const minAreaThreshold = S.W > 10000 ? 40.0 : 0.0;
 
     buildingFeatures.forEach((feat, fIdx) => {
@@ -4061,7 +4058,6 @@ function carveRockRelief(S, area, opt) {
 
         const beforePos = pos.length;
 
-        // Расчёт площади и центроида
         let cx = 0, cz = 0, pts = (len / 2) - 1;
         let area2 = 0;
         let longestEdgeLen = 0;
@@ -4083,23 +4079,16 @@ function carveRockRelief(S, area, opt) {
         }
         cx /= pts; cz /= pts;
         const bldArea = Math.abs(area2) * 0.5;
-
-        // Отсекаем микропостройки при широком охвате
         if (bldArea < minAreaThreshold) return;
 
-
-        // Псевдослучайный хэш
         const hVal = Math.sin(cx * 12.9898 + cz * 78.233 + fIdx) * 43758.5453;
         const rnd = hVal - Math.floor(hVal);
 
-        // Высота стен
         let levels = parseFloat(feat.props['building:levels']);
         if (!levels || isNaN(levels)) {
           levels = bldArea < 180 ? (1.0 + rnd * 1.5) : (bldArea < 600 ? (2.5 + rnd * 2.5) : (4.0 + rnd * 6.0));
         }
         const bldH = levels * 3.3 * heightScale;
-
-        // Частный сектор и невысокие здания получают классическую двускатную крышу
         const isGabled = bldArea < 550 && levels <= 3.5;
         const roofPitch = isGabled ? Math.min(5.0, 2.2 + Math.sqrt(bldArea) * 0.16) * heightScale : 0.0;
 
@@ -4123,12 +4112,9 @@ function carveRockRelief(S, area, opt) {
           }
         }
 
-        // 2. КРЫША: ДВУСКАТНАЯ «БУКВА Л» ИЛИ ПЛОСКАЯ
+        // 2. КРЫША
         if (isGabled) {
-          // Высота конька над уровнем земли
           const ridgeBaseH = getH(cx, cz) + bldH + roofPitch;
-
-          // Для каждого сегмента определяем: это продольный скат (крыша) или торцевой фронтон (вертикальная стена)
           for (let i = 0; i < len - 2; i += 2) {
             const x1 = ring[i],     z1 = ring[i + 1];
             const x2 = ring[i + 2], z2 = ring[i + 3];
@@ -4137,11 +4123,8 @@ function carveRockRelief(S, area, opt) {
 
             const edx = x2 - x1, edz = z2 - z1;
             const elen = Math.hypot(edx, edz) || 1.0;
-
-            // Вычисляем косинус угла между стеной и коньком
             const cosRidge = Math.abs((edx * ridgeDirX + edz * ridgeDirZ) / elen);
 
-            // Проекция точек стены на осевую линию конька
             const p1Proj = (x1 - cx) * ridgeDirX + (z1 - cz) * ridgeDirZ;
             const p2Proj = (x2 - cx) * ridgeDirX + (z2 - cz) * ridgeDirZ;
 
@@ -4149,8 +4132,6 @@ function carveRockRelief(S, area, opt) {
             const r2x = cx + ridgeDirX * p2Proj, r2z = cz + ridgeDirZ * p2Proj;
 
             if (cosRidge > 0.45) {
-              // ПРОДОЛЬНЫЙ СКАТ (наклонная грань скатной крыши)
-              // Векторы плоскости ската для расчета точной нормали
               const ux = x2 - x1, uy = hw2 - hw1, uz = z2 - z1;
               const vx = r1x - x1, vy = ridgeBaseH - hw1, vz = r1z - z1;
               let snx = uy * vz - uz * vy;
@@ -4160,36 +4141,27 @@ function carveRockRelief(S, area, opt) {
               snx /= snl; sny = Math.abs(sny / snl); snz /= snl;
 
               pos.push(
-                x1, hw1, z1,     x2, hw2, z2,     r1x, ridgeBaseH, r1z,
-                r1x, ridgeBaseH, r1z, x2, hw2, z2, r2x, ridgeBaseH, r2z
+                x1, hw1, z1,          x2, hw2, z2,     r1x, ridgeBaseH, r1z,
+                r1x, ridgeBaseH, r1z, x2, hw2, z2,     r2x, ridgeBaseH, r2z
               );
               for (let k = 0; k < 6; k++) {
                 nrm.push(snx, sny, snz);
-                roof.push(1.0); // Скаты рендерятся черепицей/шифером
+                roof.push(1.0);
               }
             } else {
-              // ТОРЦЕВОЙ ФРОНТОН («щипец» фасада треугольником)
-              // На коньке берется ближайшая центральная вершина треугольника
               const midProj = (p1Proj + p2Proj) * 0.5;
               const rmidX = cx + ridgeDirX * midProj;
               const rmidZ = cz + ridgeDirZ * midProj;
-
-              // Нормаль фронтона вертикальна и параллельна торцу стены
               const fnx = edz / elen, fnz = -edx / elen;
 
-              pos.push(
-                x1, hw1, z1,
-                x2, hw2, z2,
-                rmidX, ridgeBaseH, rmidZ
-              );
+              pos.push(x1, hw1, z1, x2, hw2, z2, rmidX, ridgeBaseH, rmidZ);
               for (let k = 0; k < 3; k++) {
                 nrm.push(fnx, 0.0, fnz);
-                roof.push(0.0); // Фронтон рендерится как продолжение стены (кирпич/фасад)
+                roof.push(0.0);
               }
             }
           }
         } else {
-          // ДЛЯ КРУПНЫХ / ВЫСОКИХ ЗДАНИЙ — ПЛОСКАЯ КРЫША С ПАРАПЕТОМ
           const flatH = getH(cx, cz) + bldH;
           for (let i = 0; i < len - 2; i += 2) {
             pos.push(
@@ -4203,10 +4175,29 @@ function carveRockRelief(S, area, opt) {
             }
           }
         }
-      // === ВСТАВИТЬ ПОСЛЕ ЗАВЕРШЕНИЯ ВСЕХ pos.push ДЛЯ ЭТОГО ЗДАНИЯ ===
+
+        const afterPos = pos.length;
+        if (afterPos > beforePos) {
+          let bMinX = 1e9, bMaxX = -1e9, bMinY = 1e9, bMaxY = -1e9, bMinZ = 1e9, bMaxZ = -1e9;
+          for (let k = beforePos; k < afterPos; k += 3) {
+            const vx = pos[k], vy = pos[k + 1], vz = pos[k + 2];
+            if (vx < bMinX) bMinX = vx; if (vx > bMaxX) bMaxX = vx;
+            if (vy < bMinY) bMinY = vy; if (vy > bMaxY) bMaxY = vy;
+            if (vz < bMinZ) bMinZ = vz; if (vz > bMaxZ) bMaxZ = vz;
+          }
+          polys.push({
+            minX: bMinX, maxX: bMaxX,
+            minY: bMinY, maxY: bMaxY,
+            minZ: bMinZ, maxZ: bMaxZ,
+            vStart: beforePos / 3,
+            vEnd: afterPos / 3,
+            ring
+          });
+        }
+
         const footprintW = Math.max(3.0, Math.sqrt(bldArea));
         const areaClass  = bldArea < 180 ? 0.0 : (bldArea < 600 ? 1.0 : 2.0);
-        const newVerts   = (pos.length - beforePos) / 3;
+        const newVerts   = (afterPos - beforePos) / 3;
         for (let v = 0; v < newVerts; v++) {
           meta.push(footprintW, rnd, areaClass, levels);
         }
@@ -4217,7 +4208,8 @@ function carveRockRelief(S, area, opt) {
       vertexData: new Float32Array(pos),
       normalData: new Float32Array(nrm),
       roofData:   new Float32Array(roof),
-      metaData:   new Float32Array(meta),     // <-- новое
+      metaData:   new Float32Array(meta),
+      polys,
       count: pos.length / 3
     };
   }
@@ -16338,6 +16330,7 @@ R.uploadBridges = (brd) => {
 
 
     R.uploadBuildings = (bld) => {
+      R.bldMesh = (bld && bld.count) ? bld : null;
       if (!bld || !bld.count) {
         R.bldCount = 0;
         return;
@@ -20582,6 +20575,12 @@ function grassCamProbe() {
       // Автомасштаб деревьев (только размер)
       const tAutoStr = clamp(ST.view.treeAutoScale != null ? ST.view.treeAutoScale : 0, 0, 2.0);
       const treeAutoScale = tAutoStr > 0.001 ? Math.pow(camRatio, 0.45 * tAutoStr) : 1.0;
+      const calcEffScale = (cfg) => {
+        const base = (cfg && cfg.scale != null ? cfg.scale : 1.0) * zm.treeSize;
+        return Math.max(Math.min(base, 1.0), base * treeAutoScale);
+      };
+      rt.curEffC = calcEffScale(ST.view.treeConifer);
+      rt.curEffD = calcEffScale(ST.view.treeDeciduous);
 
       // Автомасштаб травы (кроссфейд 3 уровней: Базовый -> Ближний 1 -> Ближний 2)
       const gAutoStr = clamp(ST.view.grassAutoScale != null ? ST.view.grassAutoScale : 0, 0, 2.0);
@@ -21058,7 +21057,7 @@ function grassCamProbe() {
 
     function frame(ts) {
       rt.raf = 0;
-      if (inst !== I || rt.min || !R || R.lost || !S || rt.recording || rt.flight || rt.pausedByEditor) return;
+      if (inst !== I || rt.min || !R || R.lost || !S || rt.recording || rt.capturingShot || rt.flight || rt.pausedByEditor) return;
 
       // 1. Не переполняем очередь GPU: если позапрошлый кадр ещё не отрисован — ждём следующий тик VSync
       if (R.gpuBusy && R.gpuBusy()) {
@@ -21124,7 +21123,7 @@ function grassCamProbe() {
     }
 
     I.renderFlightFrame = (camInfo) => {
-      if (inst !== I || rt.min || !R || R.lost || !S || rt.recording || !rt.flight) return;
+      if (inst !== I || rt.min || !R || R.lost || !S || rt.recording || rt.capturingShot || !rt.flight) return;
 
       const ts = performance.now();
       const isWakeUp = !rt.last || (ts - rt.last > 120);
@@ -21170,41 +21169,287 @@ function grassCamProbe() {
       const getTerrainHeight = (x, z) => (hAtRaw(x / S.W + 0.5, z / S.H + 0.5) - S.hMin) * zE + snowOff;
       const colliders = [];
 
-      // 1. Здания (посадка на крыши и столкновения со стенами)
-      const vSrc = hub && hub.sources && hub.sources.vectors;
-      const bldFeats = (vSrc && vSrc.state === 'ok' && vSrc.data && vSrc.data.buildingFeatures) ? vSrc.data.buildingFeatures : null;
-      if (ST.view.buildings3d !== false && bldFeats && bldFeats.length) {
-        const hs = ST.view.bldHeightScale || 1.0;
-        const hw = S.W * 0.5, hh = S.H * 0.5;
-        bldFeats.forEach((feat, fIdx) => {
-          const props = feat.props || {};
-          feat.geom.forEach(ring => {
-            if (ring.length < 6) return;
-            let minX = 1e9, maxX = -1e9, minZ = 1e9, maxZ = -1e9, cx = 0, cz = 0, area2 = 0;
-            const pts = (ring.length / 2) - 1;
-            for (let i = 0; i < ring.length - 2; i += 2) {
-              const x1 = ring[i], z1 = ring[i + 1], x2 = ring[i + 2], z2 = ring[i + 3];
-              if (x1 < minX) minX = x1; if (x1 > maxX) maxX = x1;
-              if (z1 < minZ) minZ = z1; if (z1 > maxZ) maxZ = z1;
-              cx += x1; cz += z1;
-              area2 += x1 * z2 - x2 * z1;
+      // 1. Здания: точная 3D-коллизия по треугольникам стен/крыш + 2D-контур полигона
+      let bldCount = 0;
+      let bldPolys = null, bldVerts = null, bldRoof = null;
+      let bldHead = null, bldNodeId = null, bldNodeNx = null, bldSeen = null;
+      let bldGW = 0, bldGH = 0, bldCell = 24, bldQueryTick = 0;
+      const hwB = S.W * 0.5, hhB = S.H * 0.5;
+
+      if (ST.view.buildings3d !== false) {
+        let bldMesh = R && R.bldMesh;
+        if (!bldMesh) {
+          const vSrc = hub && hub.sources && hub.sources.vectors;
+          const bldFeats = (vSrc && vSrc.state === 'ok' && vSrc.data && vSrc.data.buildingFeatures) ? vSrc.data.buildingFeatures : null;
+          if (bldFeats && bldFeats.length) {
+            bldMesh = buildBuildingsMesh(bldFeats, area, S, ST.view.bldHeightScale || 1.0);
+          }
+        }
+        if (bldMesh && bldMesh.polys && bldMesh.polys.length) {
+          bldPolys = bldMesh.polys;
+          bldVerts = bldMesh.vertexData;
+          bldRoof  = bldMesh.roofData;
+          bldCount = bldPolys.length;
+
+          while (Math.ceil(S.W / bldCell) > 256 || Math.ceil(S.H / bldCell) > 256) bldCell *= 2;
+          bldGW = Math.max(1, Math.ceil(S.W / bldCell));
+          bldGH = Math.max(1, Math.ceil(S.H / bldCell));
+          bldHead = new Int32Array(bldGW * bldGH).fill(-1);
+          let bNodeCap = Math.max(1024, bldCount * 2);
+          bldNodeId = new Int32Array(bNodeCap);
+          bldNodeNx = new Int32Array(bNodeCap);
+          let bNodeCount = 0;
+
+          for (let id = 0; id < bldCount; id++) {
+            const p = bldPolys[id];
+            if (p.maxX < -hwB || p.minX > hwB || p.maxZ < -hhB || p.minZ > hhB) continue;
+            const cx0 = clamp(Math.floor((p.minX + hwB) / bldCell), 0, bldGW - 1);
+            const cx1 = clamp(Math.floor((p.maxX + hwB) / bldCell), 0, bldGW - 1);
+            const cz0 = clamp(Math.floor((p.minZ + hhB) / bldCell), 0, bldGH - 1);
+            const cz1 = clamp(Math.floor((p.maxZ + hhB) / bldCell), 0, bldGH - 1);
+            for (let cz = cz0; cz <= cz1; cz++) {
+              const row = cz * bldGW;
+              for (let cx = cx0; cx <= cx1; cx++) {
+                if (bNodeCount >= bNodeCap) {
+                  bNodeCap *= 2;
+                  const ni = new Int32Array(bNodeCap); ni.set(bldNodeId); bldNodeId = ni;
+                  const nn = new Int32Array(bNodeCap); nn.set(bldNodeNx); bldNodeNx = nn;
+                }
+                const cIdx = row + cx;
+                bldNodeId[bNodeCount] = id;
+                bldNodeNx[bNodeCount] = bldHead[cIdx];
+                bldHead[cIdx] = bNodeCount++;
+              }
             }
-            cx /= pts; cz /= pts;
-            if (Math.abs(cx) > hw || Math.abs(cz) > hh) return;
-            const bldArea = Math.abs(area2) * 0.5;
-            if (S.W > 10000 && bldArea < 40) return;
-            const rnd = (Math.sin(cx * 12.9898 + cz * 78.233 + fIdx) * 43758.5453) % 1;
-            let levels = parseFloat(props['building:levels']);
-            if (!levels || isNaN(levels)) {
-              levels = bldArea < 180 ? (1.0 + Math.abs(rnd) * 1.5) : (bldArea < 600 ? (2.5 + Math.abs(rnd) * 2.5) : (4.0 + Math.abs(rnd) * 6.0));
-            }
-            const bldH = levels * 3.3 * hs;
-            const roofPitch = (bldArea < 550 && levels <= 3.5) ? Math.min(5.0, 2.2 + Math.sqrt(bldArea) * 0.16) * hs : 0;
-            const gy = getTerrainHeight(cx, cz);
-            colliders.push({ type: 'box', min: [minX, gy - 2, minZ], max: [maxX, gy + bldH + roofPitch * 0.5, maxZ], draw: false });
-          });
-        });
+          }
+          bldSeen = new Int32Array(bldCount);
+        }
       }
+
+      const pointInRing2D = (x, z, ring) => {
+        let inside = false;
+        for (let i = 0, j = ring.length - 4; i < ring.length - 2; j = i, i += 2) {
+          const xi = ring[i], zi = ring[i + 1];
+          const xj = ring[j], zj = ring[j + 1];
+          if (((zi > z) !== (zj > z)) && (x < (xj - xi) * (z - zi) / ((zj - zi) || 1e-9) + xi)) {
+            inside = !inside;
+          }
+        }
+        return inside;
+      };
+
+      let _bldNx = 0, _bldNy = 1, _bldNz = 0;
+      const bldPolyRoofAt = (p, x, z, yRef) => {
+        let bestY = -1e9;
+        for (let v = p.vStart; v < p.vEnd; v += 3) {
+          if (bldRoof[v] < 0.5) continue;
+          const o0 = v * 3, o1 = (v + 1) * 3, o2 = (v + 2) * 3;
+          const ax = bldVerts[o0], ay = bldVerts[o0 + 1], az = bldVerts[o0 + 2];
+          const bx = bldVerts[o1], by = bldVerts[o1 + 1], bz = bldVerts[o1 + 2];
+          const cx = bldVerts[o2], cy = bldVerts[o2 + 1], cz = bldVerts[o2 + 2];
+
+          const minTx = ax < bx ? (ax < cx ? ax : cx) : (bx < cx ? bx : cx);
+          const maxTx = ax > bx ? (ax > cx ? ax : cx) : (bx > cx ? bx : cx);
+          if (x < minTx - 1e-3 || x > maxTx + 1e-3) continue;
+          const minTz = az < bz ? (az < cz ? az : cz) : (bz < cz ? bz : cz);
+          const maxTz = az > bz ? (az > cz ? az : cz) : (bz > cz ? bz : cz);
+          if (z < minTz - 1e-3 || z > maxTz + 1e-3) continue;
+
+          const e1x = bx - ax, e1z = bz - az;
+          const e2x = cx - ax, e2z = cz - az;
+          const det = e1x * e2z - e1z * e2x;
+          if (det > -1e-6 && det < 1e-6) continue;
+          const invDet = 1.0 / det;
+          const dx = x - ax, dz = z - az;
+          const u = (dx * e2z - dz * e2x) * invDet;
+          if (u < -2e-3 || u > 1.002) continue;
+          const w = (e1x * dz - e1z * dx) * invDet;
+          if (w < -2e-3 || u + w > 1.002) continue;
+
+          const hitY = ay + u * (by - ay) + w * (cy - ay);
+          if (hitY <= yRef && hitY > bestY) {
+            bestY = hitY;
+            const e1y = by - ay, e2y = cy - ay;
+            let nx = e1y * e2z - e1z * e2y;
+            let ny = e1z * e2x - e1x * e2z;
+            let nz = e1x * e2y - e1y * e2x;
+            if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+            const nl = Math.hypot(nx, ny, nz) || 1.0;
+            _bldNx = nx / nl; _bldNy = ny / nl; _bldNz = nz / nl;
+          }
+        }
+        return bestY;
+      };
+
+      const bldTopAt = (x, z, minFloor, yRef) => {
+        if (bldCount === 0) return -1e9;
+        const ix = Math.floor((x + hwB) / bldCell);
+        const iz = Math.floor((z + hhB) / bldCell);
+        if (ix < 0 || ix >= bldGW || iz < 0 || iz >= bldGH) return -1e9;
+        const limit = yRef == null ? Infinity : yRef;
+
+        let bestY = minFloor != null ? minFloor : -1e9;
+        let bnx = 0, bny = 1, bnz = 0;
+        for (let node = bldHead[iz * bldGW + ix]; node !== -1; node = bldNodeNx[node]) {
+          const id = bldNodeId[node];
+          const p = bldPolys[id];
+          if (x < p.minX - 1e-3 || x > p.maxX + 1e-3 || z < p.minZ - 1e-3 || z > p.maxZ + 1e-3) continue;
+          if (p.maxY <= bestY || p.minY > limit) continue;
+          const hy = bldPolyRoofAt(p, x, z, limit);
+          if (hy > bestY) {
+            bestY = hy;
+            bnx = _bldNx; bny = _bldNy; bnz = _bldNz;
+          }
+        }
+        _bldNx = bnx; _bldNy = bny; _bldNz = bnz;
+        return bestY;
+      };
+
+      let _bqx = 0, _bqy = 0, _bqz = 0, _bnx = 0, _bny = 1, _bnz = 0, _bMinD2 = Infinity;
+      const scanBuildingTriangles = (p, px, py, pz) => {
+        _bMinD2 = Infinity;
+        for (let v = p.vStart; v < p.vEnd; v += 3) {
+          const o0 = v * 3, o1 = (v + 1) * 3, o2 = (v + 2) * 3;
+          const ax = bldVerts[o0], ay = bldVerts[o0 + 1], az = bldVerts[o0 + 2];
+          const bx = bldVerts[o1], by = bldVerts[o1 + 1], bz = bldVerts[o1 + 2];
+          const cx0 = bldVerts[o2], cy0 = bldVerts[o2 + 1], cz0 = bldVerts[o2 + 2];
+
+          const abx = bx - ax, aby = by - ay, abz = bz - az;
+          const acx = cx0 - ax, acy = cy0 - ay, acz = cz0 - az;
+          const apx = px - ax, apy = py - ay, apz = pz - az;
+          const d1 = abx * apx + aby * apy + abz * apz;
+          const d2 = acx * apx + acy * apy + acz * apz;
+
+          let cx, cy, cz;
+          if (d1 <= 0 && d2 <= 0) {
+            cx = ax; cy = ay; cz = az;
+          } else {
+            const aa = abx * abx + aby * aby + abz * abz;
+            const abac = abx * acx + aby * acy + abz * acz;
+            const d3 = d1 - aa, d4 = d2 - abac;
+            if (d3 >= 0 && d4 <= d3) {
+              cx = bx; cy = by; cz = bz;
+            } else {
+              const vc = d1 * d4 - d3 * d2;
+              if (vc <= 0 && d1 >= 0 && d3 <= 0) {
+                const s = d1 / (d1 - d3);
+                cx = ax + abx * s; cy = ay + aby * s; cz = az + abz * s;
+              } else {
+                const cc = acx * acx + acy * acy + acz * acz;
+                const d5 = d1 - abac, d6 = d2 - cc;
+                if (d6 >= 0 && d5 <= d6) {
+                  cx = cx0; cy = cy0; cz = cz0;
+                } else {
+                  const vb = d5 * d2 - d1 * d6;
+                  if (vb <= 0 && d2 >= 0 && d6 <= 0) {
+                    const s = d2 / (d2 - d6);
+                    cx = ax + acx * s; cy = ay + acy * s; cz = az + acz * s;
+                  } else {
+                    const va = d3 * d6 - d5 * d4;
+                    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+                      const s = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+                      cx = bx + (cx0 - bx) * s;
+                      cy = by + (cy0 - by) * s;
+                      cz = bz + (cz0 - bz) * s;
+                    } else {
+                      const denom = 1.0 / ((va + vb + vc) || 1e-9);
+                      const s = vb * denom, t = vc * denom;
+                      cx = ax + abx * s + acx * t;
+                      cy = ay + aby * s + acy * t;
+                      cz = az + abz * s + acz * t;
+                    }
+                  }
+                }
+              }
+            }
+          }
+
+          const dx = px - cx, dy = py - cy, dz = pz - cz;
+          const d2w = dx * dx + dy * dy + dz * dz;
+          if (d2w < _bMinD2) {
+            _bMinD2 = d2w;
+            _bqx = cx; _bqy = cy; _bqz = cz;
+            let fnx = aby * acz - abz * acy;
+            let fny = abz * acx - abx * acz;
+            let fnz = abx * acy - aby * acx;
+            if (bldRoof[v] > 0.5 && fny < 0) { fnx = -fnx; fny = -fny; fnz = -fnz; }
+            const fnl = Math.hypot(fnx, fny, fnz) || 1.0;
+            _bnx = fnx / fnl; _bny = fny / fnl; _bnz = fnz / fnl;
+          }
+        }
+      };
+
+      const bldCollide = (px, py, pz, sr, out) => {
+        if (bldCount === 0) return 0;
+        bldQueryTick++;
+        const cx0 = Math.max(0, Math.floor((px - sr + hwB) / bldCell));
+        const cx1 = Math.min(bldGW - 1, Math.floor((px + sr + hwB) / bldCell));
+        const cz0 = Math.max(0, Math.floor((pz - sr + hhB) / bldCell));
+        const cz1 = Math.min(bldGH - 1, Math.floor((pz + sr + hhB) / bldCell));
+        const sr2 = sr * sr;
+        let best = 0;
+
+        for (let cz = cz0; cz <= cz1; cz++) {
+          const row = cz * bldGW;
+          for (let cx = cx0; cx <= cx1; cx++) {
+            for (let node = bldHead[row + cx]; node !== -1; node = bldNodeNx[node]) {
+              const id = bldNodeId[node];
+              if (bldSeen[id] === bldQueryTick) continue;
+              bldSeen[id] = bldQueryTick;
+
+              const p = bldPolys[id];
+              if (px < p.minX - sr || px > p.maxX + sr ||
+                  py < p.minY - sr || py > p.maxY + sr ||
+                  pz < p.minZ - sr || pz > p.maxZ + sr) continue;
+
+              const inPoly = (px >= p.minX && px <= p.maxX && pz >= p.minZ && pz <= p.maxZ) && pointInRing2D(px, pz, p.ring);
+              if (inPoly && py >= p.minY - 0.5) {
+                const roofY = bldPolyRoofAt(p, px, pz, Infinity);
+                if (roofY > -1e8 && py <= roofY + 0.02) {
+                  let minEd2 = Infinity, epx = px, epz = pz;
+                  const ring = p.ring;
+                  for (let i = 0; i < ring.length - 2; i += 2) {
+                    const ax = ring[i], az = ring[i + 1], bx = ring[i + 2], bz = ring[i + 3];
+                    const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+                    const t = l2 > 1e-8 ? clamp(((px - ax) * dx + (pz - az) * dz) / l2, 0, 1) : 0;
+                    const qx = ax + dx * t, qz = az + dz * t;
+                    const d2 = (px - qx) * (px - qx) + (pz - qz) * (pz - qz);
+                    if (d2 < minEd2) { minEd2 = d2; epx = qx; epz = qz; }
+                  }
+                  const dWall = Math.sqrt(minEd2);
+                  const dRoof = Math.max(0, roofY - py);
+                  let nx, ny, nz, depth;
+                  if (dRoof <= dWall + 0.15) {
+                    nx = _bldNx; ny = _bldNy; nz = _bldNz;
+                    depth = dRoof * ny + sr;
+                  } else if (dWall > 1e-5) {
+                    nx = (epx - px) / dWall; ny = 0; nz = (epz - pz) / dWall;
+                    depth = dWall + sr;
+                  } else {
+                    nx = 0; ny = 1; nz = 0; depth = sr;
+                  }
+                  if (depth > best) { best = depth; out.nx = nx; out.ny = ny; out.nz = nz; }
+                  continue;
+                }
+              }
+
+              scanBuildingTriangles(p, px, py, pz);
+              if (_bMinD2 >= sr2) continue;
+
+              const dist = Math.sqrt(_bMinD2);
+              const depth = sr - dist;
+              let nx, ny, nz;
+              if (dist > 1e-5) {
+                nx = (px - _bqx) / dist; ny = (py - _bqy) / dist; nz = (pz - _bqz) / dist;
+              } else {
+                nx = _bnx; ny = _bny; nz = _bnz;
+              }
+              if (depth > best) { best = depth; out.nx = nx; out.ny = ny; out.nz = nz; }
+            }
+          }
+        }
+        return best;
+      };
 
       // 2. Скалы: точная 3D-геометрия LOD0 (совпадает с VS_ROCK_STATE) + пространственный хэш
       let rkCount = 0;
@@ -21231,7 +21476,6 @@ function grassCamProbe() {
           return _fract((p3x + p3y) * p3z);
         };
 
-        // Упаковка LOD0 треугольников каждого варианта (15 float на треугольник)
         for (let v = 0; v < ROCK_NV; v++) {
           const m = (R.rockMesh && R.rockMesh[v * ROCK_LODS]) || makeRockMesh(v, 2, rkGeomCfg);
           const d = m.data;
@@ -21378,7 +21622,6 @@ function grassCamProbe() {
                 }
               }
 
-              // Точная проверка границ сцены как в VS_ROCK_STATE
               const rxExt = Math.hypot(sR0x, sR2x), rzExt = Math.hypot(sR0z, sR2z);
               const maxYPad = uRockMaxY * 1.05;
               const bMinX = bx - rxExt + Math.min(0.0, sR1x) * maxYPad;
@@ -21387,7 +21630,6 @@ function grassCamProbe() {
               const bMaxZ = bz + rzExt + Math.max(0.0, sR1z) * maxYPad;
               if (bMinX < -hwR || bMaxX > hwR || bMinZ < -hhR || bMaxZ > hhR) continue;
 
-              // Обратная матрица 3x3 M^-1 (M = [sR0, sR1, sR2])
               const c00 = sR1y * sR2z - sR2y * sR1z;
               const c01 = sR2y * sR0z - sR0y * sR2z;
               const c02 = sR0y * sR1z - sR1y * sR0z;
@@ -21399,7 +21641,6 @@ function grassCamProbe() {
               const bo = id * 6, mo = id * 12, io = id * 9;
               rkVar[id] = v;
 
-              // Плотный мировой AABB по локальному AABB варианта
               const mnX = bx + (sR0x >= 0 ? sR0x * gm.lx0 : sR0x * gm.lx1) + (sR1x >= 0 ? sR1x * gm.ly0 : sR1x * gm.ly1) + (sR2x >= 0 ? sR2x * gm.lz0 : sR2x * gm.lz1);
               const mxX = bx + (sR0x >= 0 ? sR0x * gm.lx1 : sR0x * gm.lx0) + (sR1x >= 0 ? sR1x * gm.ly1 : sR1x * gm.ly0) + (sR2x >= 0 ? sR2x * gm.lz1 : sR2x * gm.lz0);
               const mnY = by + (sR0y >= 0 ? sR0y * gm.lx0 : sR0y * gm.lx1) + (sR1y >= 0 ? sR1y * gm.ly0 : sR1y * gm.ly1) + (sR2y >= 0 ? sR2y * gm.lz0 : sR2y * gm.lz1);
@@ -21450,23 +21691,25 @@ function grassCamProbe() {
         }
       }
 
-      // Точная высота верхней грани скал в (x, z)
       let _hitRkId = -1, _hitRkT = -1;
-      const rockTopAt = (x, z, minFloor) => {
+      const rockTopAt = (x, z, minFloor, yRef) => {
         _hitRkId = -1; _hitRkT = -1;
         if (rkCount === 0) return -1e9;
         const ix = Math.floor((x + hwR) / rkCell);
         const iz = Math.floor((z + hhR) / rkCell);
         if (ix < 0 || ix >= rkGW || iz < 0 || iz >= rkGH) return -1e9;
+        const limit = yRef == null ? Infinity : yRef;
 
         let bestY = minFloor != null ? minFloor : -1e9;
         for (let node = rkHead[iz * rkGW + ix]; node !== -1; node = rkNodeNx[node]) {
           const id = rkNodeRk[node];
           const bo = id * 6;
-          if (x < rkBox[bo] || x > rkBox[bo + 1] || z < rkBox[bo + 4] || z > rkBox[bo + 5]) continue;
+          if (x < rkBox[bo] - 1e-3 || x > rkBox[bo + 1] + 1e-3 || z < rkBox[bo + 4] - 1e-3 || z > rkBox[bo + 5] + 1e-3) continue;
           const rMaxY = rkBox[bo + 3];
-          if (rMaxY <= bestY) continue;
-          const rMinY = Math.max(rkBox[bo + 2], bestY);
+          if (rMaxY <= bestY - 1e-3 || rkBox[bo + 2] > limit + 1e-3) continue;
+          const rMinY = Math.max(rkBox[bo + 2], bestY) - 1e-3;
+          const rTopY = Math.min(rMaxY, limit) + 1e-3;
+          if (rMinY > rTopY) continue;
 
           const mo = id * 12, io = id * 9;
           const dx = x - rkMat[mo], dy = -rkMat[mo + 1], dz = z - rkMat[mo + 2];
@@ -21474,17 +21717,16 @@ function grassCamProbe() {
           const im3 = rkInv[io + 3], im4 = rkInv[io + 4], im5 = rkInv[io + 5];
           const im6 = rkInv[io + 6], im7 = rkInv[io + 7], im8 = rkInv[io + 8];
 
-          // L(y) = L0 + y * dL, где y — точная мировая координата Y
           const l0x = im0 * dx + im1 * dy + im2 * dz;
           const l0y = im3 * dx + im4 * dy + im5 * dz;
           const l0z = im6 * dx + im7 * dy + im8 * dz;
 
-          const xA = l0x + rMinY * im1, xB = l0x + rMaxY * im1;
-          const yA = l0y + rMinY * im4, yB = l0y + rMaxY * im4;
-          const zA = l0z + rMinY * im7, zB = l0z + rMaxY * im7;
-          const rx0 = xA < xB ? xA : xB, rx1 = xA > xB ? xA : xB;
-          const ry0 = yA < yB ? yA : yB, ry1 = yA > yB ? yA : yB;
-          const rz0 = zA < zB ? zA : zB, rz1 = zA > zB ? zA : zB;
+          const xA = l0x + rMinY * im1, xB = l0x + rTopY * im1;
+          const yA = l0y + rMinY * im4, yB = l0y + rTopY * im4;
+          const zA = l0z + rMinY * im7, zB = l0z + rTopY * im7;
+          const rx0 = (xA < xB ? xA : xB) - 1e-3, rx1 = (xA > xB ? xA : xB) + 1e-3;
+          const ry0 = (yA < yB ? yA : yB) - 1e-3, ry1 = (yA > yB ? yA : yB) + 1e-3;
+          const rz0 = (zA < zB ? zA : zB) - 1e-3, rz1 = (zA > zB ? zA : zB) + 1e-3;
 
           const tris = rkGeomList[rkVar[id]].tris;
           const tLen = tris.length;
@@ -21499,7 +21741,7 @@ function grassCamProbe() {
             const py = im7 * e2x - im1 * e2z;
             const pz = im1 * e2y - im4 * e2x;
             const det = e1x * px + e1y * py + e1z * pz;
-            if (det > -1e-8 && det < 1e-8) continue;
+            if (det > -1e-11 && det < 1e-11) continue;
 
             const invDet = 1.0 / det;
             const tx = l0x - tris[t], ty = l0y - tris[t + 1], tz = l0z - tris[t + 2];
@@ -21513,44 +21755,55 @@ function grassCamProbe() {
             if (v < -1e-4 || u + v > 1.0001) continue;
 
             const hitY = (e2x * qx + e2y * qy + e2z * qz) * invDet;
-            if (hitY > bestY) { bestY = hitY; _hitRkId = id; _hitRkT = t; }
+            if (hitY <= limit + 1e-4 && hitY > bestY) { bestY = hitY; _hitRkId = id; _hitRkT = t; }
           }
         }
         return bestY;
       };
 
-      const getHeight = (x, z) => {
+      const getTopAt = (x, z, yRef) => {
         const th = getTerrainHeight(x, z);
-        if (rkCount === 0) return th;
-        const rh = rockTopAt(x, z, th);
-        return rh > th ? rh : th;
+        const limit = yRef == null ? Infinity : yRef;
+        let top = th;
+        if (rkCount > 0) {
+          const rh = rockTopAt(x, z, top, limit);
+          if (rh > top && rh <= limit) top = rh;
+        }
+        if (bldCount > 0) {
+          const bh = bldTopAt(x, z, top, limit);
+          if (bh > top && bh <= limit) top = bh;
+        }
+        return top;
       };
 
       const getNormal = (x, z) => {
         const th = getTerrainHeight(x, z);
-        if (rkCount > 0) {
-          const rh = rockTopAt(x, z, th);
-          if (rh > th + 0.05 && _hitRkId >= 0 && _hitRkT >= 0) {
-            const tris = rkGeomList[rkVar[_hitRkId]].tris;
-            const t = _hitRkT, mo = _hitRkId * 12;
-            const e1x = tris[t + 3], e1y = tris[t + 4], e1z = tris[t + 5];
-            const e2x = tris[t + 6], e2y = tris[t + 7], e2z = tris[t + 8];
-            const r0x = rkMat[mo + 3], r0y = rkMat[mo + 4],  r0z = rkMat[mo + 5];
-            const r1x = rkMat[mo + 6], r1y = rkMat[mo + 7],  r1z = rkMat[mo + 8];
-            const r2x = rkMat[mo + 9], r2y = rkMat[mo + 10], r2z = rkMat[mo + 11];
-            const abx = r0x * e1x + r1x * e1y + r2x * e1z;
-            const aby = r0y * e1x + r1y * e1y + r2y * e1z;
-            const abz = r0z * e1x + r1z * e1y + r2z * e1z;
-            const acx = r0x * e2x + r1x * e2y + r2x * e2z;
-            const acy = r0y * e2x + r1y * e2y + r2y * e2z;
-            const acz = r0z * e2x + r1z * e2y + r2z * e2z;
-            let nx = aby * acz - abz * acy;
-            let ny = abz * acx - abx * acz;
-            let nz = abx * acy - aby * acx;
-            if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
-            const nl = Math.hypot(nx, ny, nz) || 1;
-            return [nx / nl, ny / nl, nz / nl];
-          }
+        const bh = bldCount > 0 ? bldTopAt(x, z, th, Infinity) : -1e9;
+        const rh = rkCount > 0 ? rockTopAt(x, z, th, Infinity) : -1e9;
+
+        if (bh > th + 0.005 && bh >= rh) {
+          return [_bldNx, _bldNy, _bldNz];
+        }
+        if (rh > th + 0.005 && _hitRkId >= 0 && _hitRkT >= 0) {
+          const tris = rkGeomList[rkVar[_hitRkId]].tris;
+          const t = _hitRkT, mo = _hitRkId * 12;
+          const e1x = tris[t + 3], e1y = tris[t + 4], e1z = tris[t + 5];
+          const e2x = tris[t + 6], e2y = tris[t + 7], e2z = tris[t + 8];
+          const r0x = rkMat[mo + 3], r0y = rkMat[mo + 4],  r0z = rkMat[mo + 5];
+          const r1x = rkMat[mo + 6], r1y = rkMat[mo + 7],  r1z = rkMat[mo + 8];
+          const r2x = rkMat[mo + 9], r2y = rkMat[mo + 10], r2z = rkMat[mo + 11];
+          const abx = r0x * e1x + r1x * e1y + r2x * e1z;
+          const aby = r0y * e1x + r1y * e1y + r2y * e1z;
+          const abz = r0z * e1x + r1z * e1y + r2z * e1z;
+          const acx = r0x * e2x + r1x * e2y + r2x * e2z;
+          const acy = r0y * e2x + r1y * e2y + r2y * e2z;
+          const acz = r0z * e2x + r1z * e2y + r2z * e2z;
+          let nx = aby * acz - abz * acy;
+          let ny = abz * acx - abx * acz;
+          let nz = abx * acy - aby * acx;
+          if (ny < 0) { nx = -nx; ny = -ny; nz = -nz; }
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          return [nx / nl, ny / nl, nz / nl];
         }
         const e = Math.max(area.cellM, 0.75);
         const hx = getTerrainHeight(x + e, z) - getTerrainHeight(x - e, z);
@@ -21559,13 +21812,12 @@ function grassCamProbe() {
         return [nx / l, 1 / l, nz / l];
       };
 
-      // Вспомогательная проверка: находится ли локальная точка внутри замкнутого меша скалы
       const isInsideRockLocal = (tris, lx, ly, lz) => {
         const dx = 0.137, dy = 1.0, dz = 0.219;
         let hits = 0;
         const tLen = tris.length;
         for (let t = 0; t < tLen; t += 15) {
-          if (tris[t + 12] < ly) continue;
+          if (tris[t + 12] < ly - 1e-4) continue;
           const e1x = tris[t + 3], e1y = tris[t + 4], e1z = tris[t + 5];
           const e2x = tris[t + 6], e2y = tris[t + 7], e2z = tris[t + 8];
           const px = dy * e2z - dz * e2y;
@@ -21588,7 +21840,6 @@ function grassCamProbe() {
         return (hits & 1) === 1;
       };
 
-      // Ближайшая точка на меше скалы в мировых координатах (без аллокаций)
       let _qx = 0, _qy = 0, _qz = 0, _nwx = 0, _nwy = 1, _nwz = 0, _minD2 = Infinity;
       const scanRockTriangles = (id, px, py, pz, useCull, lx0, lx1, ly0, ly1, lz0, lz1) => {
         const tris = rkGeomList[rkVar[id]].tris;
@@ -21685,64 +21936,138 @@ function grassCamProbe() {
         }
       };
 
-      // 3. Деревья: компактный пространственный хэш (не нагружает W.ray / W.topAt)
+      // 3. Деревья: компактный пространственный хэш
       const TREE_CELL = 24;
       const hwT = S.W * 0.5, hhT = S.H * 0.5;
       const gW = Math.max(1, Math.ceil(S.W / TREE_CELL)), gH = Math.max(1, Math.ceil(S.H / TREE_CELL));
-      let tHead = null, tNext = null, tBuf = null, tCount = 0;
+      let tHead = null, tNext = null, tBuf = null, tIsCon = null, tCount = 0;
+      const zmT = getZoomModifiers().treeSize;
+      const tcCfg = ST.view.treeConifer || {}, tdCfg = ST.view.treeDeciduous || {};
+      const tAutoOn = (ST.view.treeAutoScale != null ? ST.view.treeAutoScale : 0) > 0.001;
+      const fallbackEff = cfg => {
+        const base = (cfg && cfg.scale != null ? cfg.scale : 1.0) * zmT;
+        return tAutoOn ? Math.min(base, 1.0) : base;
+      };
+      rt.curEffC = fallbackEff(tcCfg);
+      rt.curEffD = fallbackEff(tdCfg);
+
       if (ST.view.trees && T && T.cnt && T.total > 0 && !area.isMacro) {
         tHead = new Int32Array(gW * gH).fill(-1);
         tNext = new Int32Array(T.total);
-        tBuf = new Float32Array(T.total * 5);
+        tBuf = new Float32Array(T.total * 8);
+        tIsCon = new Uint8Array(T.total);
         const cat = getActiveTreeCatalog();
-        const zm = getZoomModifiers().treeSize;
-        const tc = ST.view.treeConifer || {}, td = ST.view.treeDeciduous || {};
-        const effC = (tc.scale != null ? tc.scale : 1.0) * zm;
-        const effD = (td.scale != null ? td.scale : 1.0) * zm;
-        const tcH = (tc.scaleH || 1) * effC, tcW = (tc.scaleW || 1) * effC;
-        const tdH = (td.scaleH || 1) * effD, tdW = (td.scaleW || 1) * effD;
+        const parseRing = pt => Array.isArray(pt)
+          ? { x: pt[0] || 0, y: pt[1] || 0, z: pt[2] || 0, r: pt[3] != null ? pt[3] : 0.05 }
+          : { x: pt.x || 0, y: pt.y || 0, z: pt.z || 0, r: pt.r != null ? pt.r : 0.05 };
 
         for (let t = 0; t < cat.length; t++) {
           const n = T.cnt[t] || 0, a = T.arr[t];
           if (!n || !a) continue;
+          const recipe = treeOverrides[t] || cat[t];
+          const rings = recipe && recipe.trunk && recipe.trunk.rings;
+          if (!rings || rings.length < 2) continue;
+
+          const r0 = parseRing(rings[0]);
+          const r1 = parseRing(rings[rings.length - 1]);
+          const y0L = r0.y, trunkH_L = r1.y - r0.y;
+          if (trunkH_L <= 0.02) continue;
+
           const isCon = !!(cat[t] && cat[t].eco && cat[t].eco.kind === 'conifer');
-          const mH = getModelMaxY(t, treeOverrides[t] || cat[t]);
-          const kH = mH * (isCon ? tcH : tdH), kW = (isCon ? tcW : tdW) * 0.25;
+          const scH = (isCon ? tcCfg.scaleH : tdCfg.scaleH) || 1.0;
+          const scW = (isCon ? tcCfg.scaleW : tdCfg.scaleW) || 1.0;
+          const rBotL = Math.max(0.005, r0.r);
+          const rTopL = Math.max(0.003, r1.r);
+          const dxL = r1.x - r0.x, dzL = r1.z - r0.z;
+
           for (let i = 0, p = 0; i < n; i++, p += 8) {
-            const wx = a[p], wz = a[p + 1], hm = a[p + 2] * kH;
-            if (hm < 2.0) continue;
-            const y0 = (a[p + 7] - S.hMin) * zE + snowOff;
-            const rad = Math.max(0.45, a[p + 4] * kW);
+            const wx = a[p], wz = a[p + 1];
+            const hMul = a[p + 2] * scH;
+            const wMul = a[p + 4] * scW;
+            const trunkH = trunkH_L * hMul;
+            if (trunkH * (isCon ? rt.curEffC : rt.curEffD) < 0.4) continue;
+
+            const ang = a[p + 3] * Math.PI * 2;
+            const ca = Math.cos(ang), sa = Math.sin(ang);
+            const y0 = (a[p + 7] - S.hMin) * zE + y0L * hMul * (isCon ? rt.curEffC : rt.curEffD);
+
             const cx = clamp(Math.floor((wx + hwT) / TREE_CELL), 0, gW - 1);
             const cz = clamp(Math.floor((wz + hhT) / TREE_CELL), 0, gH - 1);
-            const cIdx = cz * gW + cx, o = tCount * 5;
-            tBuf[o] = wx; tBuf[o + 1] = wz; tBuf[o + 2] = y0; tBuf[o + 3] = y0 + hm * 0.85; tBuf[o + 4] = rad;
+            const cIdx = cz * gW + cx, o = tCount * 8;
+
+            tBuf[o]     = wx;
+            tBuf[o + 1] = wz;
+            tBuf[o + 2] = y0;
+            tBuf[o + 3] = trunkH;
+            tBuf[o + 4] = rBotL * wMul;
+            tBuf[o + 5] = rTopL * wMul;
+            tBuf[o + 6] = (ca * dxL - sa * dzL) * wMul;
+            tBuf[o + 7] = (sa * dxL + ca * dzL) * wMul;
+            tIsCon[tCount] = isCon ? 1 : 0;
+
             tNext[tCount] = tHead[cIdx];
             tHead[cIdx] = tCount++;
           }
         }
       }
 
-      const collide = (tCount > 0 || rkCount > 0) ? (px, py, pz, sr, out) => {
+      const collide = (tCount > 0 || rkCount > 0 || bldCount > 0) ? (px, py, pz, sr, out) => {
         let best = 0;
 
-        // Деревья
+        // Здания
+        if (bldCount > 0) {
+          const bOut = { nx: 0, ny: 1, nz: 0 };
+          const dB = bldCollide(px, py, pz, sr, bOut);
+          if (dB > best) { best = dB; out.nx = bOut.nx; out.ny = bOut.ny; out.nz = bOut.nz; }
+        }
+
+        // Деревья (стволы)
         if (tCount > 0) {
+          const effC = rt.curEffC != null ? rt.curEffC : fallbackEff(tcCfg);
+          const effD = rt.curEffD != null ? rt.curEffD : fallbackEff(tdCfg);
           const icx = Math.floor((px + hwT) / TREE_CELL), icz = Math.floor((pz + hhT) / TREE_CELL);
           const cx0 = Math.max(0, icx - 1), cx1 = Math.min(gW - 1, icx + 1);
           const cz0 = Math.max(0, icz - 1), cz1 = Math.min(gH - 1, icz + 1);
+
           for (let cz = cz0; cz <= cz1; cz++) {
             const row = cz * gW;
             for (let cx = cx0; cx <= cx1; cx++) {
               for (let id = tHead[row + cx]; id !== -1; id = tNext[id]) {
-                const o = id * 5, y0 = tBuf[o + 2], y1 = tBuf[o + 3];
+                const eff = tIsCon[id] ? effC : effD;
+                const o = id * 8;
+                const y0 = tBuf[o + 2];
+                const trunkH = tBuf[o + 3] * eff;
+                const y1 = y0 + trunkH;
                 if (py + sr <= y0 || py - sr >= y1) continue;
-                const vx = px - tBuf[o], vz = pz - tBuf[o + 1], rad = tBuf[o + 4] + sr;
-                const d2 = vx * vx + vz * vz;
-                if (d2 < rad * rad) {
-                  const d = Math.sqrt(d2) || 1e-4;
-                  const depth = rad - d;
-                  if (depth > best) { best = depth; out.nx = vx / d; out.ny = 0; out.nz = vz / d; }
+
+                const t = trunkH > 1e-4 ? clamp((py - y0) / trunkH, 0, 1) : 0;
+                const tx = tBuf[o] + tBuf[o + 6] * eff * t;
+                const tz = tBuf[o + 1] + tBuf[o + 7] * eff * t;
+                const rad = (tBuf[o + 4] + (tBuf[o + 5] - tBuf[o + 4]) * t) * eff;
+
+                const vx = px - tx, vz = pz - tz;
+                const hd = Math.hypot(vx, vz);
+
+                if (py <= y1) {
+                  const lim = rad + sr;
+                  if (hd < lim) {
+                    const depth = lim - hd;
+                    if (depth > best) {
+                      best = depth;
+                      if (hd > 1e-4) { out.nx = vx / hd; out.ny = 0; out.nz = vz / hd; }
+                      else { out.nx = 1; out.ny = 0; out.nz = 0; }
+                    }
+                  }
+                } else {
+                  const qx = hd > rad ? tx + (vx / hd) * rad : px;
+                  const qz = hd > rad ? tz + (vz / hd) * rad : pz;
+                  const ex = px - qx, ey = py - y1, ez = pz - qz;
+                  const d2 = ex * ex + ey * ey + ez * ez;
+                  if (d2 < sr * sr) {
+                    const d = Math.sqrt(d2) || 1e-4;
+                    const depth = sr - d;
+                    if (depth > best) { best = depth; out.nx = ex / d; out.ny = ey / d; out.nz = ez / d; }
+                  }
                 }
               }
             }
@@ -21813,7 +22138,6 @@ function grassCamProbe() {
                 } else {
                   if (dist > 1e-5) { nx = (px - _qx) / dist; ny = (py - _qy) / dist; nz = (pz - _qz) / dist; }
                   else { nx = _nwx; ny = _nwy; nz = _nwz; }
-                  // Пологие верхние площадки оставляем на обработку getHeight / посадки
                   if (ny > 0.68 && py >= _qy - 0.08 && Math.hypot(px - _qx, pz - _qz) < sr * 0.78) continue;
                   depth = sr - dist;
                 }
@@ -21832,10 +22156,11 @@ function grassCamProbe() {
 
       const sx = clamp(cam.target[0], -S.W * 0.4, S.W * 0.4);
       const sz = clamp(cam.target[2], -S.H * 0.4, S.H * 0.4);
-      const spawnY = Math.max(getHeight(sx, sz) + 35, (S.relief * zE) * 0.35 + 25);
+      const spawnY = Math.max(getTopAt(sx, sz, Infinity) + 35, (S.relief * zE) * 0.35 + 25);
 
       return {
-        getHeight,
+        getHeight: getTerrainHeight,
+        getTopAt,
         getNormal,
         bounds: { minX: -S.W * 0.5, maxX: S.W * 0.5, minZ: -S.H * 0.5, maxZ: S.H * 0.5 },
         cell: area.cellM,
@@ -21846,7 +22171,9 @@ function grassCamProbe() {
         canLand: (x, z) => {
           const u = x / S.W + 0.5, v = z / S.H + 0.5;
           if (u < 0 || u > 1 || v < 0 || v > 1) return false;
-          if (rkCount > 0 && rockTopAt(x, z, -1e9) > getTerrainHeight(x, z) + 0.12) return true;
+          const th = getTerrainHeight(x, z);
+          if (bldCount > 0 && bldTopAt(x, z, -1e9, Infinity) > th + 0.12) return true;
+          if (rkCount > 0 && rockTopAt(x, z, -1e9, Infinity) > th + 0.12) return true;
           const k = Math.round(v * (S.Ny - 1)) * S.Nx + Math.round(u * (S.Nx - 1));
           if (S.cls[k] === CLS_WATER || (S.bathymetry && S.bathymetry[k] > 0.15)) return sim.freeze > 0.65;
           return true;
@@ -21871,7 +22198,10 @@ function grassCamProbe() {
         }
       };
     }
+
+      
     I.stopBirdFlight = () => {
+      if (rt.recording) rt.recStop = true;
       if (rt.bfInst && typeof rt.bfInst.stop === 'function') {
         rt.bfInst.stop();
       } else if (WM.birdFlight && WM.birdFlight.isActive && WM.birdFlight.isActive()) {
@@ -21898,6 +22228,9 @@ function grassCamProbe() {
           optObj.preset = 'eagle';
         }
 
+        if (rt.keys) {
+          for (const k in rt.keys) delete rt.keys[k];
+        }
         rt.flight = true;
         if (rt.raf) { cancelAnimationFrame(rt.raf); rt.raf = 0; }
         ui.setFlightMode(true);
@@ -21911,7 +22244,9 @@ function grassCamProbe() {
           fov: 46,
           fovBoost: 4,
           lod: bfLod,
-          canRender: () => !(R && R.gpuBusy && R.gpuBusy()),
+          canRender: () => !rt.recording && !rt.capturingShot && !(R && R.gpuBusy && R.gpuBusy()),
+          onToggleRecord: () => I.toggleRecord(),
+          onScreenshot: () => I.takeScreenshot(),
           world: buildFlightWorld(),
           onCamera: (camInfo) => I.renderFlightFrame(camInfo),
           onExit: () => {
@@ -21951,7 +22286,68 @@ function grassCamProbe() {
       }
     };
 
-    I.captureVideo = async ({ durationSec, fps, onProgress, isStopped }) => {
+    I.takeScreenshot = () => {
+      if (!R || R.lost || !S || rt.recording || rt.capturingShot) return;
+      rt.capturingShot = true;
+      const cv = R.canvas;
+      const q = qual();
+      const dprBase = Math.min(window.devicePixelRatio || 1, q.dpr);
+      let w = Math.max(2, Math.round(cv.clientWidth * dprBase * 2.0));
+      let h = Math.max(2, Math.round(cv.clientHeight * dprBase * 2.0));
+
+      const maxDims = R.gl.getParameter(R.gl.MAX_VIEWPORT_DIMS);
+      if (maxDims && maxDims.length >= 2 && (w > maxDims[0] || h > maxDims[1])) {
+        const k = Math.min(maxDims[0] / w, maxDims[1] / h);
+        w = Math.max(2, Math.floor(w * k));
+        h = Math.max(2, Math.floor(h * k));
+      }
+
+      const d = new Date();
+      const stamp = d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()) + '-' + pad2(d.getHours()) + pad2(d.getMinutes()) + pad2(d.getSeconds());
+      const fname = `slice3d-${stamp}.png`;
+
+      const restoreAfterShot = () => {
+        rt.capturingShot = false;
+        rt.last = 0;
+        if (rt.flight && rt.bfInst && rt.extCam) I.renderFlightFrame(rt.extCam);
+        else requestRender();
+      };
+
+      const finishSave = url => {
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = fname;
+        document.body.append(a);
+        a.click();
+        a.remove();
+        const msg = `📷 Скриншот ${w}×${h} (200%) сохранён`;
+        ui.toast(msg);
+        if (rt.flight && rt.bfInst && rt.bfInst.toast) rt.bfInst.toast(msg, 1.8);
+      };
+
+      try {
+        renderStep(0, performance.now(), w, h, true);
+        R.gl.flush();
+        if (cv.toBlob) {
+          cv.toBlob(blob => {
+            if (blob) {
+              const url = URL.createObjectURL(blob);
+              finishSave(url);
+              setTimeout(() => URL.revokeObjectURL(url), 60000);
+            }
+            restoreAfterShot();
+          }, 'image/png');
+        } else {
+          finishSave(cv.toDataURL('image/png'));
+          restoreAfterShot();
+        }
+      } catch (e) {
+        restoreAfterShot();
+        ui.toast('⚠ Ошибка скриншота: ' + ((e && e.message) || e));
+      }
+    };
+
+    I.captureVideo = async ({ durationSec, fps, minScale, onProgress, isStopped }) => {
       if (!R || R.lost || !S || rt.recording) return;
       if (rt.raf) { cancelAnimationFrame(rt.raf); rt.raf = 0; }
       rt.recording = true;
@@ -21961,11 +22357,19 @@ function grassCamProbe() {
       const q = qual();
       const dprBase = Math.min(window.devicePixelRatio || 1, q.dpr);
       const userRes = (ST.view.resScale && ST.view.resScale !== 'auto') ? parseFloat(ST.view.resScale) : null;
-      const effScale = userRes !== null ? userRes : rt.scale;
+      const rawScale = userRes !== null ? userRes : rt.scale;
+      const effScale = minScale != null ? Math.max(minScale, rawScale) : rawScale;
 
-      // Чётные размеры для кодеков YUV420
-      const w = Math.max(2, Math.round(cv.clientWidth * dprBase * effScale) & ~1);
-      const h = Math.max(2, Math.round(cv.clientHeight * dprBase * effScale) & ~1);
+      // Чётные размеры для кодеков YUV420 + защита по MAX_VIEWPORT_DIMS
+      let w = Math.max(2, Math.round(cv.clientWidth * dprBase * effScale) & ~1);
+      let h = Math.max(2, Math.round(cv.clientHeight * dprBase * effScale) & ~1);
+      const maxDims = R.gl.getParameter(R.gl.MAX_VIEWPORT_DIMS);
+      if (maxDims && maxDims.length >= 2 && (w > maxDims[0] || h > maxDims[1])) {
+        const k = Math.min(maxDims[0] / w, maxDims[1] / h);
+        w = Math.max(2, Math.floor(w * k) & ~1);
+        h = Math.max(2, Math.floor(h * k) & ~1);
+      }
+
       const totalFrames = Math.max(1, Math.round(durationSec * fps));
       const dt = 1 / fps;
       const frameDurUs = Math.round(1e6 / fps);
@@ -21984,8 +22388,15 @@ function grassCamProbe() {
         setTimeout(() => URL.revokeObjectURL(url), 60000);
       };
 
+      const stepFrame = () => {
+        ts += dt * 1000;
+        if (rt.flight && rt.bfInst && typeof rt.bfInst.step === 'function') {
+          rt.extCam = rt.bfInst.step(dt);
+        }
+        renderStep(dt, ts, w, h, true);
+      };
+
       try {
-        // 1. Предпочтительный путь: WebCodecs (идеально ровный FPS без просадок)
         let webCodecCfg = null;
         if ('VideoEncoder' in window && 'VideoFrame' in window) {
           const bitrate = clamp(Math.round(w * h * Math.min(fps, 60) * 0.18), 2_000_000, 24_000_000);
@@ -22012,10 +22423,8 @@ function grassCamProbe() {
             if (encErr) throw encErr;
             if (isStopped && isStopped()) break;
 
-            ts += dt * 1000;
-            renderStep(dt, ts, w, h, true);
+            stepFrame();
 
-            // Снимаем кадр синхронно сразу после renderStep, до сброса буфера WebGL
             const vf = new VideoFrame(cv, { timestamp: Math.round(i * 1e6 / fps), duration: frameDurUs });
             encoder.encode(vf, { keyFrame: (i % keyStep) === 0 });
             vf.close();
@@ -22034,12 +22443,13 @@ function grassCamProbe() {
           if (captured > 0) {
             const blob = muxer.finish(captured * (1000 / fps));
             downloadBlob(blob, 'webm');
-            ui.toast(`🎬 Видео готово: ${captured} кадр. (${(blob.size / 1048576).toFixed(1)} МБ)`);
+            const doneMsg = `🎬 Видео готово: ${captured} кадр. (${(blob.size / 1048576).toFixed(1)} МБ)`;
+            ui.toast(doneMsg);
+            if (rt.flight && rt.bfInst && rt.bfInst.toast) rt.bfInst.toast(doneMsg, 2.5);
           }
           return;
         }
 
-        // 2. Резервный путь (если браузер без WebCodecs VP8/VP9, например Safari)
         if (!cv.captureStream || !window.MediaRecorder) {
           throw new Error('Браузер не поддерживает запись видео с canvas');
         }
@@ -22056,8 +22466,7 @@ function grassCamProbe() {
         let captured = 0;
         for (let i = 0; i < totalFrames; i++) {
           if (isStopped && isStopped()) break;
-          ts += dt * 1000;
-          renderStep(dt, ts, w, h, true);
+          stepFrame();
           if (track && track.requestFrame) track.requestFrame();
           captured++;
           if (onProgress) onProgress(captured, totalFrames, w, h);
@@ -22070,15 +22479,56 @@ function grassCamProbe() {
           const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
           const blob = new Blob(chunks, { type: mimeType || 'video/webm' });
           downloadBlob(blob, ext);
-          ui.toast(`🎬 Видео готово: ${captured} кадр. (${(blob.size / 1048576).toFixed(1)} МБ)`);
+          const doneMsg = `🎬 Видео готово: ${captured} кадр. (${(blob.size / 1048576).toFixed(1)} МБ)`;
+          ui.toast(doneMsg);
+          if (rt.flight && rt.bfInst && rt.bfInst.toast) rt.bfInst.toast(doneMsg, 2.5);
         }
       } finally {
         rt.recording = false;
         rt.last = 0;
-        requestRender();
+        if (rt.flight && rt.bfInst && rt.extCam) I.renderFlightFrame(rt.extCam);
+        else requestRender();
       }
     };
 
+    I.toggleRecord = () => {
+      if (rt.recording) {
+        rt.recStop = true;
+        if (rt.bfInst && rt.bfInst.setRecordStatus) {
+          rt.bfInst.setRecordStatus('⏹ Завершение записи…');
+        }
+        return false;
+      }
+      if (!R || R.lost || !S || rt.capturingShot) return false;
+      rt.recStop = false;
+      const dur = ST.view.recDuration != null ? ST.view.recDuration : 10;
+      const fps = ST.view.recFps || 30;
+      if (rt.bfInst && rt.bfInst.setRecordStatus) {
+        rt.bfInst.setRecordStatus(`🔴 Запись 0.0 / ${dur.toFixed(1)} с (O — стоп)`);
+      }
+      if (rt.bfInst && rt.bfInst.toast) {
+        rt.bfInst.toast(`🔴 Начата запись (${dur}с, ${fps} fps)`, 1.4);
+      }
+      I.captureVideo({
+        durationSec: dur,
+        fps,
+        minScale: 1.0,
+        isStopped: () => !!rt.recStop,
+        onProgress: (cur, tot, rw, rh) => {
+          if (rt.bfInst && rt.bfInst.setRecordStatus) {
+            rt.bfInst.setRecordStatus(`🔴 REC ${(cur / fps).toFixed(1)} / ${dur.toFixed(1)} с · ${rw}×${rh} (O — стоп)`);
+          }
+        }
+      }).catch(e => {
+        const msg = '⚠ Ошибка записи: ' + ((e && e.message) || e);
+        ui.toast(msg);
+        if (rt.bfInst && rt.bfInst.toast) rt.bfInst.toast(msg, 3.0);
+      }).finally(() => {
+        rt.recStop = false;
+        if (rt.bfInst && rt.bfInst.setRecordStatus) rt.bfInst.setRecordStatus(null);
+      });
+      return true;
+    };
     I.rt = rt;
     I.mobile = mobile;
     I.cam = cam;
@@ -23026,15 +23476,33 @@ function ensureS3DStyle() {
       // =======================================================================
       const keys = (I.rt.keys = I.rt.keys || {});
 
+      const MOVE_KEYS = new Set([
+        'KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'ShiftLeft', 'ShiftRight'
+      ]);
+
       listen(window, 'keydown', e => {
         if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA')) return;
-        if (I.rt.min || I.rt.flight) return;
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        if (I.rt.min || I.rt.flight || I.rt.pausedByEditor) return;
+        if (document.querySelector('.be-modal, .te-modal, .s3d-modal-bg')) return;
 
-        const code = e.code;
-        if (code === 'KeyW' || code === 'KeyA' || code === 'KeyS' || code === 'KeyD' ||
-            code === 'ShiftLeft' || code === 'ShiftRight' || code === 'KeyQ' || code === 'KeyE') {
-          keys[code] = true;
-          I.requestRender(); // запускаем цикл отрисовки
+        if (MOVE_KEYS.has(e.code)) {
+          if (!keys[e.code]) {
+            keys[e.code] = true;
+            I.requestRender();
+          }
+          return;
+        }
+
+        if (e.code === 'KeyP' || e.key === 'p' || e.key === 'P' || e.key === 'з' || e.key === 'З') {
+          e.preventDefault();
+          ui.togglePerf();
+        } else if (e.code === 'KeyI') {
+          e.preventDefault();
+          I.takeScreenshot();
+        } else if (e.code === 'KeyB') {
+          e.preventDefault();
+          I.startBirdFlight();
         }
       });
 
@@ -23884,7 +24352,10 @@ const gInit = I.get();
             row('Частота кадров', selFps),
             infoEl,
             barWrap,
-            el('div', { class: 's3d-btns' }, recBtn),
+            el('div', { class: 's3d-btns' },
+              recBtn,
+              btn('📷 Скриншот 200%', () => I.takeScreenshot(), '', 'Сделать скриншот 200% (I)')
+            ),
             el('div', { class: 's3d-note', text: 'Каждый кадр рендерится отдельно с точным шагом времени 1/FPS, поэтому даже на 150–200% разрешении итоговый ролик не будет тормозить.' })
           );
         })(),
@@ -24444,15 +24915,7 @@ const gInit = I.get();
       const view = el('div', { class: 's3d-view' }, canvas, hud, legend, perfEl, toastEl, msgEl);
       ui.viewEl = view;
 
-      // Глобальный хоткей на клавишу P (работает как с латинской P, так и с русской З)
-      listen(window, 'keydown', e => {
-        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA')) return;
-        if (I.rt.flight) return;
-        if (e.code === 'KeyP' || e.key === 'p' || e.key === 'P' || e.key === 'з' || e.key === 'З') {
-          e.preventDefault();
-          ui.togglePerf();
-        }
-      });
+
 
       const tabs = el('div', { class: 's3d-tabs' });
       const pgs = { scene: buildScenePage(), nature: buildNaturePage(), view: buildViewPage(), sources: buildSourcesPage() };
@@ -24486,7 +24949,8 @@ const gInit = I.get();
       const headLeft = el('div', { class: 's3d-head-left' }, headTitle, dotsEl);
 
       // Правая фиксированная группа кнопок (всегда в приоритете по ширине)
-      const headActions = el('div', { class: 's3d-head-actions' }, bPerf, bPanel, bLeg,
+      const bShot = btn('📷', () => I.takeScreenshot(), '', 'Скриншот 200% (I)');
+      const headActions = el('div', { class: 's3d-head-actions' }, bPerf, bShot, bPanel, bLeg,
         mobile ? null : btn('⛶', toggleMax, 's3d-b-max', 'Развернуть / вернуть'),
         btn('▁', () => I.minimize(), '', 'Свернуть'),
         btn('✕', () => api.close(), '', 'Закрыть'));
