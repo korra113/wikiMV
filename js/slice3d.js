@@ -3329,6 +3329,13 @@ function carveRockRelief(S, area, opt) {
       }
     }
 
+    const rockBlurR = clamp(Math.round(28 / cellM), 1, 3);
+    const rockPeakSmooth = boxBlurF(boxBlurF(rockPeakArr, Nx, Ny, rockBlurR), Nx, Ny, Math.max(1, rockBlurR >> 1));
+    for (let k = 0; k < N; k++) {
+      const rp = cls[k] === CLS_WATER ? 0.0 : rockPeakSmooth[k];
+      rockPeakArr[k] = rp;
+      extra[k * 4 + 2] = Math.round(rp * 255);
+    }
 
     S.rockPeak = rockPeakArr;
     S.extra = extra;
@@ -5037,7 +5044,7 @@ void main(){
     discMask = max(rawDisk * horClip, mirFoot);
 
     if (discMask > 0.001) {
-      float limb      = sqrt(max(0.0, 1.0 - min(r2, 1.0)));
+      float limb      = max(sqrt(max(0.0, 1.0 - min(r2, 1.0))), 1e-4);
       float limbShade = mix(0.76, 1.0, pow(limb, 0.38));
 
       float vPos       = clamp(syW * 0.5 + 0.5, 0.0, 1.0);
@@ -6390,19 +6397,33 @@ precision highp sampler2DArray;
 //   B: r = маска скал, g = ridged-значение, b = угол борозд /2π, a = амплитуда борозд /0.125
 uniform sampler2DArray uBakeArr;
 uniform vec4 uBakeRect1;   // xy = min uv сцены, zw = размер окна в uv; z <= 0 — ближний каскад выключен
-void sampleBake(vec2 uvS, out vec4 a, out vec4 b){
-  a = texture(uBakeArr, vec3(uvS, 0.0));
-  b = texture(uBakeArr, vec3(uvS, 1.0));
+void sampleBake(vec2 uvS, vec2 dUx, vec2 dUy, out vec4 a, out vec4 b){
+  a = textureGrad(uBakeArr, vec3(uvS, 0.0), dUx, dUy);
+  b = textureGrad(uBakeArr, vec3(uvS, 1.0), dUx, dUy);
   if (uBakeRect1.z > 0.0) {                               // uniform-ветка
-    vec2 q  = (uvS - uBakeRect1.xy) / uBakeRect1.zw;
-    vec2 qc = clamp(q, 0.0, 1.0);
-    vec4 a1 = texture(uBakeArr, vec3(qc, 2.0));           // оба сэмпла безусловные (derivatives)
-    vec4 b1 = texture(uBakeArr, vec3(qc, 3.0));
+    vec2 q   = (uvS - uBakeRect1.xy) / uBakeRect1.zw;
+    vec2 qc  = clamp(q, 0.0, 1.0);
+    vec2 qDx = dUx / uBakeRect1.zw;
+    vec2 qDy = dUy / uBakeRect1.zw;
+    vec4 a1 = textureGrad(uBakeArr, vec3(qc, 2.0), qDx, qDy);
+    vec4 b1 = textureGrad(uBakeArr, vec3(qc, 3.0), qDx, qDy);
     vec2 e  = min(q, 1.0 - q);
-    float k = smoothstep(0.0, 0.22, min(e.x, e.y));       // широкий переход: детали макро/ближнего каскада различаются
-    k = k * k * (3.0 - 2.0 * k);
+    float k = smoothstep(0.0, 0.06, min(e.x, e.y));       // плавный переход на краю окна
     a = mix(a, a1, k); b = mix(b, b1, k);
   }
+}
+float sampleBakeRidge(vec2 uvS, vec2 dUx, vec2 dUy){
+  float r0 = textureGrad(uBakeArr, vec3(clamp(uvS, 0.0, 1.0), 1.0), dUx, dUy).g;
+  if (uBakeRect1.z > 0.0) {
+    vec2 q = (uvS - uBakeRect1.xy) / uBakeRect1.zw;
+    vec2 e = min(q, 1.0 - q);
+    float k = smoothstep(0.0, 0.06, min(e.x, e.y));
+    if (k > 0.001) {
+      float r1 = textureGrad(uBakeArr, vec3(clamp(q, 0.0, 1.0), 3.0), dUx / uBakeRect1.zw, dUy / uBakeRect1.zw).g;
+      r0 = mix(r0, r1, k);
+    }
+  }
+  return r0;
 }
 `;
  
@@ -6459,20 +6480,31 @@ void main(){
  
   vec3 alb = gr.rgb;
   float water = gr.a;
-  if (water < 0.5 && c00 != 34 && c00 != 30) alb = groundDetail(alb, cA, wp, ts, ex.g);
+  if (water < 0.5 && c00 != 34 && c00 != 30) {
+    vec3 albA = groundDetail(alb, cA, wp, ts, ex.g);
+    if (wB > 0.01 && cB != cA && cB != 34 && cB != 30) {
+      alb = mix(albA, groundDetail(alb, cB, wp, ts, ex.g), wB);
+    } else {
+      alb = albA;
+    }
+  }
  
-  // --- маска скал (как раньше в main) + макро-ridge и горная порода ---
+  // --- маска скал (плавные переходы по wB + искажение шумом) ---
   float mtnRockMask = 0.0, rockRidge = 0.5;
-  if (water < 0.5 && c00 != 30 && c00 != 34) {
-    bool isFor = (cA >= 5 && cA <= 14);
+  if (water < 0.5 && c00 != 34) {
+    float isForF   = mix((cA >= 5 && cA <= 14) ? 1.0 : 0.0, (cB >= 5 && cB <= 14) ? 1.0 : 0.0, wB);
+    float notUrban = 1.0 - mix(cA == 30 ? 1.0 : 0.0, cB == 30 ? 1.0 : 0.0, wB);
+    vec2 exWarpUV  = clamp(uvS + (vec2(n1, n2) - 0.5) * (2.5 / max(gsz, vec2(1.0))), 0.0, 1.0);
+    float rockPk   = texture(uExtra, exWarpUV).b;
+
     float soilN = n1 * 0.55 + n2 * 0.45;
     float organicShift = (soilN - 0.5) * 0.38 + (0.5 - ex.g) * 0.26;
     float altRock  = smoothstep(uAlpine.x - 160.0, uAlpine.x + 520.0, eAbs + organicShift * 420.0);
-    float peakRock = smoothstep(0.22, 0.88, ex.b + organicShift * 0.45);
-    float slopeRk  = isFor ? smoothstep(0.84, 1.38, ts + organicShift * 0.35)
-                           : smoothstep(0.62, 1.18, ts + organicShift * 0.35);
-    mtnRockMask = clamp(max(slopeRk, max(altRock * (isFor ? 0.80 : 0.95), peakRock)), 0.0, 1.0);
-    mtnRockMask = smoothstep(0.05, 0.95, mtnRockMask);
+    float peakRock = smoothstep(0.22, 0.88, rockPk + organicShift * 0.45);
+    float slopeRk  = mix(smoothstep(0.62, 1.18, ts + organicShift * 0.35),
+                         smoothstep(0.84, 1.38, ts + organicShift * 0.35), isForF);
+    mtnRockMask = clamp(max(slopeRk, max(altRock * mix(0.95, 0.80, isForF), peakRock)), 0.0, 1.0);
+    mtnRockMask = smoothstep(0.05, 0.95, mtnRockMask) * notUrban * (1.0 - smoothstep(0.35, 0.65, water));
   }
   if (ex.a >= 0.5 || water >= 0.5) mtnRockMask = 0.0;     // дороги и вода — без скал
   if (mtnRockMask > 0.02) {
@@ -6507,6 +6539,8 @@ void main(){
   vec2 wp = vWorld.xz;
   vec2 dwpX = dFdx(wp);
   vec2 dwpY = dFdy(wp);
+  vec2 dUvX = dFdx(vUV);
+  vec2 dUvY = dFdy(vUV);
   vec2 fwWp = abs(dwpX) + abs(dwpY);
   gPX = max(fwWp.x, fwWp.y);
  
@@ -6516,14 +6550,7 @@ void main(){
  
   // ===== 1. Самый дешёвый выход: пиксель целиком под водой рисует проход воды =====
   WaterMask wm = calcWaterMask(wp, vUV, ex, c00, Ng.y, mode);
-  if (wm.blend >= 0.995) {
-    // Страховка: проход воды перекрывает этот пиксель, но если не перекрыл — не чёрная дыра, а цвет воды/льда
-    float frz = clamp(max(uClimate.y, uGnd.w), 0.0, 1.0);
-    vec3 holeCol = mix(lin(vec3(0.10, 0.22, 0.34)), lin(vec3(0.78, 0.88, 0.96)), smoothstep(0.1, 0.6, frz));
-    holeCol *= (uAmb.rgb * 1.35 + uSunCol.rgb * uLight.w * 0.25);
-    fragColor = vec4(finishColor(fogMix(holeCol, vWorld)), 1.0);
-    return;
-  }
+  if (wm.blend >= 0.995) { fragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
   float waterBlend = wm.blend, shoreSigned = wm.shoreSigned, shorePerturbed = wm.shorePerturbed, streamMask = wm.streamMask;
   bool canRenderWater = (mode < 0.5 || (mode > 4.5 && mode < 5.5));
  
@@ -6535,10 +6562,11 @@ void main(){
   vec2 sh = uMode.y > 0.5 ? texture(uShadow, vUV).rg : vec2(1.0);
  
   // ===== 2. Геометрия и шумы, нужные снегу/свету =====
+  // ===== 2. Геометрия и шумы, нужные снегу/свету =====
   float ts = sqrt(max(1.0 - Ng.y * Ng.y, 0.0)) / max(Ng.y, 0.05);
   float eAbs = vH / max(uScene.z, 1e-3) + uScene.w;
-  float n1 = texture(uNoiseTex, wp * 0.004).r;
-  float n2 = texture(uNoiseTex, wp * 0.001 + vec2(0.37, 0.71)).g;
+  float n1 = textureGrad(uNoiseTex, wp * 0.004, dwpX * 0.004, dwpY * 0.004).r;
+  float n2 = textureGrad(uNoiseTex, wp * 0.001 + vec2(0.37, 0.71), dwpX * 0.001, dwpY * 0.001).g;
   float can = texture(uCanopy, vUV).r * 63.75;
  
   // ===== 3. Поверхность: из bake-текстуры (основной режим) или аналитика (ALT-режимы) =====
@@ -6546,7 +6574,7 @@ void main(){
 #ifdef TERRAIN_ALT
   water = (c00 == 34) ? 1.0 : 0.0;
   if (mode > 4.5 && mode < 5.5) {
-    alb = pow(texture(uBasemap, vUV).rgb, vec3(2.2));
+    alb = pow(max(textureGrad(uBasemap, vUV, dUvX, dUvY).rgb, vec3(0.0)), vec3(2.2));
   } else if (mode < 1.5) {
     alb = lin(uClsCol[c00]);
   } else {
@@ -6559,7 +6587,7 @@ void main(){
 #else
   {
     vec4 bA, bB;
-    sampleBake(vUV, bA, bB);
+    sampleBake(vUV, dUvX, dUvY, bA, bB);
     alb = lin(bA.rgb);
     water = bA.a;
     mtnRockMask = bB.r;
@@ -6575,31 +6603,50 @@ void main(){
   }
 #endif
  
-  // ===== 4. Микробамп нормали (скалы: запечённый ridge + 1 HF-октава; прочее: 3 выборки) =====
+  // ===== 4. Микробамп нормали (без dFdx/dFdy внутри ветвлений, плавный переход от грунта к скалам) =====
   if (water < 0.5 && ex.a < 0.5) {
     float detFade = 1.0 - smoothstep(2.5, 24.0, gPX);
     if (detFade > 0.01) {
-      if (mtnRockMask > 0.02) {
-        vec3 w3 = triW(N);
-        float hf = ridgedF(triS(vWorld, w3, 0.034, vec4(0, 0, 1, 0)));
-        float rr = mix(rockRidge, hf, 0.5 * (1.0 - smoothstep(0.3, 2.0, gPX)));
-        float hb = rr * ROCK_BUMP * mix(0.35, 1.0, mtnRockMask) * detFade;
-        vec3 dpx = dFdx(vWorld), dpy = dFdy(vWorld);
-        vec3 r1 = cross(dpy, N), r2 = cross(N, dpx);
-        float det = dot(dpx, r1);
-        vec3 sg = sign(det) * (dFdx(hb) * r1 + dFdy(hb) * r2);
-        N = normalize(abs(det) * N - sg);
-      } else {
+      float rockW = smoothstep(0.0, 0.45, mtnRockMask);
+      vec3 nPerturb = vec3(0.0);
+
+      if (rockW < 0.995) {
         vec2 dUV = wp * 0.045;
         float eN = 0.02;
         float h0 = textureGrad(uNoiseTex, dUV, dwpX * 0.045, dwpY * 0.045).r;
         float hx = textureGrad(uNoiseTex, dUV + vec2(eN, 0.0), dwpX * 0.045, dwpY * 0.045).r;
         float hz = textureGrad(uNoiseTex, dUV + vec2(0.0, eN), dwpX * 0.045, dwpY * 0.045).r;
-        float bumpStr = mix(0.08, 0.30, smoothstep(0.35, 0.95, ts)) * detFade;
-        N = normalize(N + vec3((h0 - hx) * bumpStr, 0.0, (h0 - hz) * bumpStr));
+        float bumpStr = mix(0.08, 0.30, smoothstep(0.35, 0.95, ts)) * detFade * (1.0 - rockW);
+        nPerturb += vec3((h0 - hx) * bumpStr, 0.0, (h0 - hz) * bumpStr);
       }
+
+      if (rockW > 0.005) {
+        vec3 upRef = abs(N.y) < 0.99 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+        vec3 T = normalize(cross(upRef, N));
+        vec3 B = cross(N, T);
+        vec3 w3 = triW(N);
+
+        float hfMix = 0.5 * (1.0 - smoothstep(0.3, 2.0, gPX));
+        float epsHF = clamp(gPX * 0.65, 0.15, 1.2);
+        float epsMc = clamp(gPX * 1.25, 1.2, 4.0);
+
+        float hf0 = ridgedF(triS(vWorld, w3, 0.034, vec4(0, 0, 1, 0)));
+        float hfT = ridgedF(triS(vWorld + T * epsHF, w3, 0.034, vec4(0, 0, 1, 0)));
+        float hfB = ridgedF(triS(vWorld + B * epsHF, w3, 0.034, vec4(0, 0, 1, 0)));
+
+        float rrT = sampleBakeRidge(vUV + (T.xz * epsMc) / uScene.xy, dUvX, dUvY);
+        float rrB = sampleBakeRidge(vUV + (B.xz * epsMc) / uScene.xy, dUvX, dUvY);
+
+        float bAmp = ROCK_BUMP * rockW * detFade;
+        float dRdT = (rrT - rockRidge) / epsMc * (1.0 - hfMix) + (hfT - hf0) / epsHF * hfMix;
+        float dRdB = (rrB - rockRidge) / epsMc * (1.0 - hfMix) + (hfB - hf0) / epsHF * hfMix;
+        nPerturb -= (T * dRdT + B * dRdB) * bAmp;
+      }
+
+      N = normalize(N + nPerturb);
     }
   }
+
  
   // ===== 5. Снег, свет, блики, молнии, пляж, обрыв, пена наката — БЕЗ изменений =====
   float snowCover = uGnd.w;
@@ -6639,7 +6686,7 @@ void main(){
  
     float snowThreshold = mix(1.22, -0.42, pow(snowCover, 1.15)) - hollowAcc - forestAcc - northAspect;
     float slopeMask = smoothstep(0.42, 0.75, N.y);
-    float waterSnowBlock = mix(1.0 - smoothstep(0.25, 0.75, water), 1.0, smoothstep(0.3, 0.9, uClimate.y));
+    float waterSnowBlock = mix(1.0 - water, 1.0, smoothstep(0.3, 0.9, uClimate.y));
  
     sn = smoothstep(snowThreshold - 0.12, snowThreshold + 0.14, snowNoise) * slopeMask * waterSnowBlock;
   }
@@ -6711,7 +6758,7 @@ void main(){
     // alpenGlint — только на снегу и крутых горных гранях, без заливки плоской земли
     float glintSurf = max(sn * 0.8, smoothstep(0.55, 1.0, ts) * 0.35);
     if (alpenMask > 0.01 && glintSurf > 0.01) {
-      float fres = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+      float fres = pow(max(1.0 - clamp(dot(N, V), 0.0, 1.0), 0.0), 3.0);
       float specTerm = pow(ndh, 28.0) * 0.35 + pow(ndh, 72.0) * 0.55;
       // Нормируем силу, чтобы sunCActive не возводил яркость в квадрат
       vec3 glintLight = min(sunCActive, vec3(2.5));
@@ -6721,7 +6768,7 @@ void main(){
  
   vec3 landAlb = alb;
   if (night > 0.01) {
-    float ndv = max(dot(N, V), 0.0);
+    float ndv = clamp(dot(N, V), 0.0, 1.0);
     float slopeGraze = pow(1.0 - ndv, 2.0) * (1.0 - smoothstep(0.92, 1.0, N.y));
     float ridgeBoost = mix(0.70, 1.35, elevN);
     vec3 nightFill = (uAmb.rgb * 1.5 + uSkyHor.rgb * 0.22) * (0.20 + 1.10 * slopeGraze) * ridgeBoost * ao * wxNightDark;
@@ -6761,13 +6808,12 @@ void main(){
     }
   }
  
-  float wetK = smoothstep(0.25, 0.75, water);            // мягкий вместо жёсткого water > 0.5
-  if (canRenderWater && wetK > 0.002 && waterBlend < 0.99) {
-    // под кромкой — камень, но заснеженный там, где лежит снег
-    vec3 cliffCol = mix(rockCol(wp, n1), lin(vec3(0.95, 0.97, 1.0)), sn);
+  if (canRenderWater && water > 0.5 && waterBlend < 0.99) {
+    vec3 cliffCol = rockCol(wp, n1);
     vec3 cliffLit = cliffCol * (directSun * rayHeightBoost * ndl * sh.g * directCav * wxNightDark + amb) * cloudGrade(cs);
-    col = mix(col, mix(cliffLit, col, waterBlend), wetK);
+    col = mix(cliffLit, col, waterBlend);
   }
+ 
  
   if (uWater.w < 0.5 && mode < 1.5 && waterBlend < 0.85 && shoreSigned > -0.08 && shoreSigned < 0.0) {
     float waveAct = smoothstep(0.4, 2.5, uWater.z) * (1.0 - smoothstep(0.15, 0.65, uClimate.y));
@@ -6858,7 +6904,7 @@ uniform int uWaterReflect; uniform int uReflectSteps; uniform int uWaterFullDeta
 // новый shadeWater: лёд первым, волны/река/прибой только при открытой воде,
 // отражения — 1 выборка RG16F-текстуры (земля+кроны) с max-mip вместо 3 выборок на шаг
 const GLSL_SHADE_WATER = `
-vec3 shadeWater(vec3 V, vec2 wp, vec2 uv, float shore, vec3 bottom, vec3 sunC, float vis, float cs){
+vec3 shadeWater(vec3 V, vec2 wp, vec2 uv, vec2 dwx, vec2 dwy, float shore, vec3 bottom, vec3 sunC, float vis, float cs){
   float tGlobal = uCam.w * uMode.z;
   float tFlow = tGlobal * max(0.1, uWaterTune4.y); // скорость течения
   float tWave = tGlobal * max(0.1, uWaterTune4.x); // скорость волн и прибоя
@@ -6880,7 +6926,7 @@ vec3 shadeWater(vec3 V, vec2 wp, vec2 uv, float shore, vec3 bottom, vec3 sunC, f
   vec3 wn = vec3(0.0, 1.0, 0.0);
   float foam = 0.0;
   float wHgt = 0.5;
-  vec2 dwx = dFdx(wp), dwy = dFdy(wp);      // до ветвлений: нужны для textureGrad внутри if
+  
  
   // ===== A. ЛЁД ПЕРВЫМ: если вода полностью скрыта — волны/река/прибой вообще не считаются =====
   // 2. ЛЁД: маски считаем ДО воды. Если вода полностью скрыта льдом,
@@ -6988,7 +7034,7 @@ vec3 shadeWater(vec3 V, vec2 wp, vec2 uv, float shore, vec3 bottom, vec3 sunC, f
   }
  
  
-  float fresPre = 0.03 + 0.97 * pow(1.0 - max(dot(wn, V), 0.0), 5.0);
+  float fresPre = 0.03 + 0.97 * pow(1.0 - clamp(dot(wn, V), 0.0, 1.0), 5.0);
   float traceNeed = max(smoothstep(0.04, 0.14, fresPre), step(0.002, totalIceMask)); // лёд трассируем всегда
   if (uWaterReflect == 1 && traceR.y > 0.003 && traceNeed > 0.0) {
     float sz = max(uScene.z, 1.0);
@@ -7119,7 +7165,7 @@ vec3 shadeWater(vec3 V, vec2 wp, vec2 uv, float shore, vec3 bottom, vec3 sunC, f
     waterBody = mix(litBottom, waterBody, bottomFade);
     waterBody += internalGlow;
  
-    float fres = 0.03 + 0.97 * pow(1.0 - max(dot(wn, V), 0.0), 5.0);
+    float fres = 0.03 + 0.97 * pow(1.0 - clamp(dot(wn, V), 0.0, 1.0), 5.0);
     fres *= mix(1.0, 0.65, seaR);
  
     waterFinal = mix(waterBody, reflectedEnv, clamp(fres, 0.0, 1.0));
@@ -7197,7 +7243,7 @@ vec3 shadeWater(vec3 V, vec2 wp, vec2 uv, float shore, vec3 bottom, vec3 sunC, f
  
 vec3 litIce = iceBaseCol * (uAmb.rgb * 1.35 + sunC * 0.35 * vis);
  
-  float iceFresnel = 0.04 + 0.96 * pow(1.0 - max(dot(iceNorm, V), 0.0), mix(4.5, 3.2, lateSpringK));
+  float iceFresnel = 0.04 + 0.96 * pow(1.0 - clamp(dot(iceNorm, V), 0.0, 1.0), mix(4.5, 3.2, lateSpringK));
   // Теперь лёд отражает рельеф и деревья (reflectedEnv), а не просто плоский градиент неба
   litIce = mix(litIce, reflectedEnv, iceFresnel * mix(0.55, 0.75, lateSpringK));
  
@@ -7241,7 +7287,9 @@ void main(){
   vec3 V = normalize(uCam.xyz - vWorld);
   vec3 Ng = normalize(vN);
   vec2 wp = vWorld.xz;
-  vec2 fwWp = abs(dFdx(wp)) + abs(dFdy(wp));
+  vec2 dwx = dFdx(wp), dwy = dFdy(wp);
+  vec2 dUvX = dFdx(vUV), dUvY = dFdy(vUV);
+  vec2 fwWp = abs(dwx) + abs(dwy);
   gPX = max(fwWp.x, fwWp.y);
   float mode = uMode.x;
   vec4 ex = texture(uExtra, vUV);
@@ -7253,19 +7301,19 @@ void main(){
   SunCtx sc = calcSun(wp);
   vec2 sh = uMode.y > 0.5 ? texture(uShadow, vUV).rg : vec2(1.0);
  
-  // дно, просвечивающее у берега: берём из bake-текстуры (раньше — полный evalCls)
+  // дно, просвечивающее у берега: берём из bake-текстуры
   float realDepthM = wm.flow.a * 60.0;
   if (realDepthM < 0.05) realDepthM = max(0.0, wm.effShore) * 12.0;
   float depthFade  = clamp(1.0 - exp(-realDepthM * 0.35), 0.0, 1.0);
   float bottomFade = max(smoothstep(0.0, 0.25, wm.effShore), depthFade);
   vec3 albW = vec3(0.0);
   if (bottomFade < 0.999) {
-    if (mode > 4.5 && mode < 5.5)  albW = pow(textureLod(uBasemap, vUV, 0.0).rgb, vec3(2.2));
+    if (mode > 4.5 && mode < 5.5)  albW = pow(max(textureGrad(uBasemap, vUV, dUvX, dUvY).rgb, vec3(0.0)), vec3(2.2));
     else if (c00 == 34)            albW = lin(vec3(0.32, 0.40, 0.35));
-    else { vec4 bA, bB; sampleBake(vUV, bA, bB); albW = lin(bA.rgb); }
+    else { vec4 bA, bB; sampleBake(vUV, dUvX, dUvY, bA, bB); albW = lin(bA.rgb); }
   }
  
-  vec3 col = shadeWater(V, wp, vUV, wm.effShore, albW, sc.directSun * sc.wxNightDark, sh.g, sc.cs);
+  vec3 col = shadeWater(V, wp, vUV, dwx, dwy, wm.effShore, albW, sc.directSun * sc.wxNightDark, sh.g, sc.cs);
   col = applyGrid(col, wp, fwWp);
   col = fogMix(col, vWorld);
   fragColor = vec4(finishColor(col), wm.blend >= 0.995 ? 1.0 : wm.blend);
@@ -7683,7 +7731,7 @@ void main(){
     vec2 windDirNorm = finalDir;
     float h = clamp(lp.y, 0.0, 1.0);
     float bendExp = clamp(uWindDevTr3.x, 0.8, 3.0);
-    float alpha = totalAngle * pow(h, bendExp);
+    float alpha = (h <= 1e-4) ? 0.0 : totalAngle * pow(max(h, 1e-4), bendExp);
     float aMid = alpha * 0.28717;
 
     float sWind = hm * h * (4.0 * sin(aMid) + sin(alpha)) * (1.0 / 6.0);
@@ -7880,8 +7928,8 @@ void main(){
   float bounceCloudK = (uSkyTop.w < 0.02) ? 1.0 : mix(1.0, 0.45, vCloud * smoothstep(0.02, 0.25, uSkyTop.w));
   vec3 amb = (mix(gndTree, uAmb.rgb, effN.y * 0.5 + 0.5) * ao + vec3(0.6, 0.65, 1.0) * uWind.w * 0.7) * ambCloudFactor + giBounceT * bounceCloudK;
   if (night > 0.01) {
-    float ndvT = max(dot(effN, V), 0.0);
-    float treeGraze = pow(1.0 - ndvT, 2.0) * (1.0 - smoothstep(0.88, 1.0, effN.y));
+    float ndvT = clamp(dot(effN, V), 0.0, 1.0);
+    float treeGraze = pow(max(1.0 - ndvT, 1e-4), 2.0) * (1.0 - smoothstep(0.88, 1.0, effN.y));
     amb += (uAmb.rgb * 1.3 + uSkyHor.rgb * 0.18) * (0.18 + 0.85 * treeGraze) * ao * night;
     alb = mix(alb, max(alb, vec3(0.010, 0.014, 0.012)), night * (0.25 + 0.50 * treeGraze));
   }
@@ -10616,9 +10664,9 @@ if (allowedSegments == 1 && segments > 1) {
     float flutter = (f1 * 0.62 + f2 * 0.38) * uWindDevGr3.z * calmK * windMult * biomeMod * mix(0.25, 1.0, clamp(gust, 0.0, 1.2)) * windActive;
 
     float bC = clamp(uWindDevGr4.z, 0.2, 3.0);
-    float pV = pow(vV, bC);
+    float pV = (vV <= 1e-4) ? 0.0 : pow(max(vV, 1e-4), bC);
     float curveMask = pV * (2.0 - pV);
-    float tipMask   = pow(vV, max(1.0, bC * 1.25));
+    float tipMask   = (vV <= 1e-4) ? 0.0 : pow(max(vV, 1e-4), max(1.0, bC * 1.25));
     float rawAngle  = meanBend * curveMask + sway * curveMask + flutter * tipMask;
     float minFwd    = meanBend * (0.55 * pinK) * curveMask;
     float angle     = clamp(meanBend >= 0.0 ? max(rawAngle, minFwd) : min(rawAngle, minFwd), -1.42, 1.42);
@@ -11088,7 +11136,7 @@ void main(){
   if (a < 0.01 || (uA2C < 0.5 && a < 0.5)) discard;
 
   float v = clamp(vUV.y, 0.0, 1.0);
-  vec3 col = mix(vColorBase, vColorTip, pow(v, 0.85));
+  vec3 col = mix(vColorBase, vColorTip, (v <= 1e-4) ? 0.0 : pow(max(v, 1e-4), 0.85));
 
   if (vPlantType == 5) {
     col = mix(vColorBase, vColorTip, t.b);
@@ -11101,7 +11149,7 @@ void main(){
   }
 
   col *= t.r;
-  col = col * vLight + vAlpenAdd * pow(v, 1.3);
+  col = col * vLight + vAlpenAdd * ((v <= 1e-4) ? 0.0 : pow(max(v, 1e-4), 1.3));
   col = fogMix(col, vWorld);
   fragColor = vec4(finishColor(col), a);
 }
@@ -12219,7 +12267,7 @@ void main(){
 
     if (totalAngle > 1e-4) {
       float bendExp = clamp(uWindDevTr3.x, 0.8, 3.0);
-      float alpha = totalAngle * pow(h, bendExp);
+      float alpha = (h <= 1e-4) ? 0.0 : totalAngle * pow(max(h, 1e-4), bendExp);
       float aMid = alpha * 0.28717;
 
       float sWind = hm * h * (4.0 * sin(aMid) + sin(alpha)) * (1.0 / 6.0);
@@ -12423,9 +12471,9 @@ void main(){
     }
 
     float bC = clamp(uWindDevGr4.z, 0.2, 3.0);
-    float pV = pow(vV, bC);
+    float pV = (vV <= 1e-4) ? 0.0 : pow(max(vV, 1e-4), bC);
     float curveMask = pV * (2.0 - pV);
-    float tipMask   = pow(vV, max(1.0, bC * 1.25));
+    float tipMask   = (vV <= 1e-4) ? 0.0 : pow(max(vV, 1e-4), max(1.0, bC * 1.25));
     float rawAngle  = iB.z * curveMask + sway * curveMask + flutter * tipMask;
     float minFwd    = iB.z * (0.55 * pinK) * curveMask;
     float angle     = clamp(iB.z >= 0.0 ? max(rawAngle, minFwd) : min(rawAngle, minFwd), -1.42, 1.42);
