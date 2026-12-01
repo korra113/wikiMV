@@ -6627,19 +6627,23 @@ void main(){
         vec3 w3 = triW(N);
 
         float hfMix = 0.5 * (1.0 - smoothstep(0.3, 2.0, gPX));
-        float epsHF = clamp(gPX * 0.65, 0.15, 1.2);
+        float dHfT = 0.0, dHfB = 0.0;
+        if (hfMix > 0.01) {
+          float epsHF = clamp(gPX * 0.65, 0.15, 1.2);
+          float hf0 = ridgedF(triS(vWorld, w3, 0.034, vec4(0, 0, 1, 0)));
+          float hfT = ridgedF(triS(vWorld + T * epsHF, w3, 0.034, vec4(0, 0, 1, 0)));
+          float hfB = ridgedF(triS(vWorld + B * epsHF, w3, 0.034, vec4(0, 0, 1, 0)));
+          dHfT = (hfT - hf0) / epsHF;
+          dHfB = (hfB - hf0) / epsHF;
+        }
+
         float epsMc = clamp(gPX * 1.25, 1.2, 4.0);
-
-        float hf0 = ridgedF(triS(vWorld, w3, 0.034, vec4(0, 0, 1, 0)));
-        float hfT = ridgedF(triS(vWorld + T * epsHF, w3, 0.034, vec4(0, 0, 1, 0)));
-        float hfB = ridgedF(triS(vWorld + B * epsHF, w3, 0.034, vec4(0, 0, 1, 0)));
-
         float rrT = sampleBakeRidge(vUV + (T.xz * epsMc) / uScene.xy, dUvX, dUvY);
         float rrB = sampleBakeRidge(vUV + (B.xz * epsMc) / uScene.xy, dUvX, dUvY);
 
         float bAmp = ROCK_BUMP * rockW * detFade;
-        float dRdT = (rrT - rockRidge) / epsMc * (1.0 - hfMix) + (hfT - hf0) / epsHF * hfMix;
-        float dRdB = (rrB - rockRidge) / epsMc * (1.0 - hfMix) + (hfB - hf0) / epsHF * hfMix;
+        float dRdT = ((rrT - rockRidge) / epsMc) * (1.0 - hfMix) + dHfT * hfMix;
+        float dRdB = ((rrB - rockRidge) / epsMc) * (1.0 - hfMix) + dHfB * hfMix;
         nPerturb -= (T * dRdT + B * dRdB) * bAmp;
       }
 
@@ -6648,14 +6652,21 @@ void main(){
   }
 
  
-  // ===== 5. Снег, свет, блики, молнии, пляж, обрыв, пена наката — БЕЗ изменений =====
+  // ===== 5. Снег, свет, блики, молнии, пляж, обрыв, пена наката =====
+  // Если water > 0.5 (ячейка воды/болота), но вода здесь не рисуется (склон/обрыв),
+  // подмешиваем rockCol до снега, чтобы зимой эти пятна засыпало снегом.
+  if (canRenderWater && water > 0.5 && waterBlend < 0.99) {
+    alb = mix(rockCol(wp, n1), alb, waterBlend);
+  }
+  float renderedWater = water * smoothstep(0.0, 0.25, waterBlend);
+
   float snowCover = uGnd.w;
   if (uSnowLayer.y > 0.5 && uSnowLayer.x > 0.01) snowCover = max(snowCover, 0.97);
   float isLateAutumn = smoothstep(0.25, 0.75, uSeason.y) * smoothstep(0.65, 0.35, uSeason.x);
   snowCover *= (1.0 - isLateAutumn);
  
   float alpineSnow = 0.0;
-  if (mode < 1.5 && uAlpine.w > 0.005 && water < 0.5) {
+  if (mode < 1.5 && uAlpine.w > 0.005 && renderedWater < 0.5) {
     float altOverSnow  = smoothstep(uAlpine.y - 260.0, uAlpine.y + 300.0, eAbs);
     // В ложбинах/кулуарах (ex.g > 0.5) и на теневых склонах снег держится ниже
     float couloirBonus = (ex.g - 0.45) * 0.42;
@@ -6686,7 +6697,7 @@ void main(){
  
     float snowThreshold = mix(1.22, -0.42, pow(snowCover, 1.15)) - hollowAcc - forestAcc - northAspect;
     float slopeMask = smoothstep(0.42, 0.75, N.y);
-    float waterSnowBlock = mix(1.0 - water, 1.0, smoothstep(0.3, 0.9, uClimate.y));
+    float waterSnowBlock = mix(1.0 - renderedWater, 1.0, smoothstep(0.3, 0.9, uClimate.y));
  
     sn = smoothstep(snowThreshold - 0.12, snowThreshold + 0.14, snowNoise) * slopeMask * waterSnowBlock;
   }
@@ -6742,7 +6753,7 @@ void main(){
  
   float roughnessSpec = 0.0;
   vec3 alpenGlint = vec3(0.0);
-  if (night < 0.5 && sh.g > 0.05 && dayNdl > 0.01 && water < 0.5) {
+  if (night < 0.5 && sh.g > 0.05 && dayNdl > 0.01 && (renderedWater < 0.5 || sn > 0.1)) {
     vec3 Hvec = normalize(V + Lglide);
     float ndh = max(dot(N, Hvec), 0.0);
  
@@ -6807,14 +6818,7 @@ void main(){
       col *= 1.0 + (grain - 0.5) * 0.22 * beachMask;
     }
   }
- 
-  if (canRenderWater && water > 0.5 && waterBlend < 0.99) {
-    vec3 cliffCol = rockCol(wp, n1);
-    vec3 cliffLit = cliffCol * (directSun * rayHeightBoost * ndl * sh.g * directCav * wxNightDark + amb) * cloudGrade(cs);
-    col = mix(cliffLit, col, waterBlend);
-  }
- 
- 
+
   if (uWater.w < 0.5 && mode < 1.5 && waterBlend < 0.85 && shoreSigned > -0.08 && shoreSigned < 0.0) {
     float waveAct = smoothstep(0.4, 2.5, uWater.z) * (1.0 - smoothstep(0.15, 0.65, uClimate.y));
     if (waveAct > 0.005) {
