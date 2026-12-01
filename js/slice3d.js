@@ -6399,7 +6399,8 @@ void sampleBake(vec2 uvS, out vec4 a, out vec4 b){
     vec4 a1 = texture(uBakeArr, vec3(qc, 2.0));           // оба сэмпла безусловные (derivatives)
     vec4 b1 = texture(uBakeArr, vec3(qc, 3.0));
     vec2 e  = min(q, 1.0 - q);
-    float k = smoothstep(0.0, 0.06, min(e.x, e.y));       // плавный переход на краю окна
+    float k = smoothstep(0.0, 0.22, min(e.x, e.y));       // широкий переход: детали макро/ближнего каскада различаются
+    k = k * k * (3.0 - 2.0 * k);
     a = mix(a, a1, k); b = mix(b, b1, k);
   }
 }
@@ -6515,7 +6516,14 @@ void main(){
  
   // ===== 1. Самый дешёвый выход: пиксель целиком под водой рисует проход воды =====
   WaterMask wm = calcWaterMask(wp, vUV, ex, c00, Ng.y, mode);
-  if (wm.blend >= 0.995) { fragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
+  if (wm.blend >= 0.995) {
+    // Страховка: проход воды перекрывает этот пиксель, но если не перекрыл — не чёрная дыра, а цвет воды/льда
+    float frz = clamp(max(uClimate.y, uGnd.w), 0.0, 1.0);
+    vec3 holeCol = mix(lin(vec3(0.10, 0.22, 0.34)), lin(vec3(0.78, 0.88, 0.96)), smoothstep(0.1, 0.6, frz));
+    holeCol *= (uAmb.rgb * 1.35 + uSunCol.rgb * uLight.w * 0.25);
+    fragColor = vec4(finishColor(fogMix(holeCol, vWorld)), 1.0);
+    return;
+  }
   float waterBlend = wm.blend, shoreSigned = wm.shoreSigned, shorePerturbed = wm.shorePerturbed, streamMask = wm.streamMask;
   bool canRenderWater = (mode < 0.5 || (mode > 4.5 && mode < 5.5));
  
@@ -6631,7 +6639,7 @@ void main(){
  
     float snowThreshold = mix(1.22, -0.42, pow(snowCover, 1.15)) - hollowAcc - forestAcc - northAspect;
     float slopeMask = smoothstep(0.42, 0.75, N.y);
-    float waterSnowBlock = mix(1.0 - water, 1.0, smoothstep(0.3, 0.9, uClimate.y));
+    float waterSnowBlock = mix(1.0 - smoothstep(0.25, 0.75, water), 1.0, smoothstep(0.3, 0.9, uClimate.y));
  
     sn = smoothstep(snowThreshold - 0.12, snowThreshold + 0.14, snowNoise) * slopeMask * waterSnowBlock;
   }
@@ -6753,12 +6761,13 @@ void main(){
     }
   }
  
-  if (canRenderWater && water > 0.5 && waterBlend < 0.99) {
-    vec3 cliffCol = rockCol(wp, n1);
+  float wetK = smoothstep(0.25, 0.75, water);            // мягкий вместо жёсткого water > 0.5
+  if (canRenderWater && wetK > 0.002 && waterBlend < 0.99) {
+    // под кромкой — камень, но заснеженный там, где лежит снег
+    vec3 cliffCol = mix(rockCol(wp, n1), lin(vec3(0.95, 0.97, 1.0)), sn);
     vec3 cliffLit = cliffCol * (directSun * rayHeightBoost * ndl * sh.g * directCav * wxNightDark + amb) * cloudGrade(cs);
-    col = mix(cliffLit, col, waterBlend);
+    col = mix(col, mix(cliffLit, col, waterBlend), wetK);
   }
- 
  
   if (uWater.w < 0.5 && mode < 1.5 && waterBlend < 0.85 && shoreSigned > -0.08 && shoreSigned < 0.0) {
     float waveAct = smoothstep(0.4, 2.5, uWater.z) * (1.0 - smoothstep(0.15, 0.65, uClimate.y));
