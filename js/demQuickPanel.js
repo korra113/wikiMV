@@ -37,6 +37,15 @@
         user-select: none;
         -webkit-user-select: none;
       }
+      .dqp-note {
+        font-size: 10.5px;
+        line-height: 1.3;
+        padding: 5px 7px;
+        border-radius: 6px;
+        background: rgba(59, 130, 246, 0.1);
+        border: 1px solid rgba(59, 130, 246, 0.25);
+        color: var(--text-main, #111827);
+      }
       .dqp-panel[hidden] {
         display: none !important;
       }
@@ -761,6 +770,7 @@
                 <label for="dqp-ct-step">Шаг высот</label>
                 <select id="dqp-ct-step" class="styled-select">
                   <option value="auto">⚡ Авто</option>
+                  <option value="2">2 м (усл.)</option>
                   <option value="5">5 м</option>
                   <option value="10">10 м</option>
                   <option value="20">20 м</option>
@@ -782,6 +792,8 @@
                 </select>
               </div>
             </div>
+
+            <div id="dqp-ct-step2-note" class="dqp-note" hidden></div>
 
             <div class="dqp-grid-2">
               <div class="dqp-field">
@@ -813,6 +825,11 @@
                 </div>
               </div>
             </div>
+
+            <label class="dqp-toggle-row" style="padding-top:2px;">
+              <span>〰️ Полугоризонтали (0.5 шага на равнинах)</span>
+              <input type="checkbox" id="dqp-ct-formlines">
+            </label>
           </div>
 
           <!-- Вложенный спойлер 1: Метки высот (подписи) -->
@@ -877,6 +894,17 @@
                   </div>
                 </div>
 
+                <div id="dqp-lbl-halo-wrap" class="dqp-grid-2">
+                  <div class="dqp-field">
+                    <label for="dqp-lbl-halow"><span>Ширина ореола</span><b id="dqp-lbl-halow-val">3.0 px</b></label>
+                    <input type="range" id="dqp-lbl-halow" class="styled-range" min="1.0" max="5.0" step="0.5" value="3.0">
+                  </div>
+                  <div class="dqp-field">
+                    <label for="dqp-lbl-halocol">Цвет ореола/фона</label>
+                    <input type="color" id="dqp-lbl-halocol" class="styled-color-picker" value="#f7f1e1">
+                  </div>
+                </div>
+
                 <div class="dqp-grid-2">
                   <label class="dqp-toggle-row">
                     <span>Разрыв линии</span>
@@ -887,13 +915,18 @@
                     <input type="checkbox" id="dqp-lbl-unit">
                   </label>
                 </div>
+
+                <label class="dqp-toggle-row">
+                  <span>Жирный шрифт цифр</span>
+                  <input type="checkbox" id="dqp-lbl-bold">
+                </label>
               </div>
             </div>
           </details>
 
-          <!-- Вложенный спойлер 2: Точность, полушаги и сглаживание -->
+          <!-- Вложенный спойлер 2: Сглаживание, штрих руки и толщина -->
           <details class="dqp-spoiler">
-            <summary class="dqp-spoiler-sum"><span>📐 Полушаги, сглаживание и толщина</span><span class="dqp-spoiler-chev">▼</span></summary>
+            <summary class="dqp-spoiler-sum"><span>📐 Сглаживание, штрих руки и толщина</span><span class="dqp-spoiler-chev">▼</span></summary>
             <div class="dqp-spoiler-body">
               <div class="dqp-field">
                 <label for="dqp-ct-smooth">Сглаживание геометрии</label>
@@ -902,10 +935,18 @@
                   <option value="raw">Прямые сегменты</option>
                 </select>
               </div>
-              <label class="dqp-toggle-row">
-                <span>Полугоризонтали (0.5 шага на равнинах)</span>
-                <input type="checkbox" id="dqp-ct-formlines">
-              </label>
+
+              <div id="dqp-ct-hand-wrap" class="dqp-grid-2">
+                <div class="dqp-field">
+                  <label for="dqp-ct-rough"><span>Дрожание линии</span><b id="dqp-ct-rough-val">45%</b></label>
+                  <input type="range" id="dqp-ct-rough" class="styled-range" min="0" max="100" step="5" value="45">
+                </div>
+                <div class="dqp-field">
+                  <label for="dqp-ct-pressure"><span>Нажим руки</span><b id="dqp-ct-pressure-val">10%</b></label>
+                  <input type="range" id="dqp-ct-pressure" class="styled-range" min="0" max="100" step="5" value="10">
+                </div>
+              </div>
+
               <label class="dqp-toggle-row">
                 <span>Волосяные линии на крутых обрывах</span>
                 <input type="checkbox" id="dqp-ct-cliff">
@@ -929,6 +970,7 @@
             </div>
           </details>
         </div>
+
       </div>
 
       <div class="dqp-footer">
@@ -1154,7 +1196,31 @@
 
     } else {
       // Режим 2: Горизонтали
-      if ($('dqp-ct-step')) $('dqp-ct-step').value = cfg.contourStep || 'auto';
+      const stepVal = cfg.contourStep || 'auto';
+      if ($('dqp-ct-step')) $('dqp-ct-step').value = String(stepVal);
+
+      const noteEl = $('dqp-ct-step2-note');
+      if (noteEl) {
+        const z = WM.map ? WM.map.getZoom() : 14;
+        if (z < 10) {
+          noteEl.hidden = false;
+          noteEl.textContent = `ℹ️ На зуме ${Math.floor(z)} горизонтали скрыты (доступны с зума 10+).`;
+        } else if (Number(stepVal) === 2) {
+          noteEl.hidden = false;
+          if (z < 13) {
+            noteEl.textContent = `⏳ Шаг 2 м включится с зума 13+ (сейчас ${z < 12 ? 10 : 5} м), полушаг 1 м — с 14+.`;
+          } else if (z < 14) {
+            noteEl.textContent = '〰️ Условная модель: шаг 2 м активен (полушаг 1 м — с зума 14+).';
+          } else {
+            noteEl.textContent = cfg.formLinesEnabled !== false
+              ? '〰️ Условная модель активна: шаг 2 м + полушаг 1 м.'
+              : '〰️ Условная модель активна: шаг 2 м (полугоризонтали выкл).';
+          }
+        } else {
+          noteEl.hidden = true;
+        }
+      }
+
       if ($('dqp-ct-blend')) $('dqp-ct-blend').value = cfg.contourBlendMode || 'normal';
 
       const cw = cfg.contourWidth || 1.5;
@@ -1165,13 +1231,15 @@
       if ($('dqp-ct-opacity')) $('dqp-ct-opacity').value = cop;
       if ($('dqp-ct-opacity-val')) $('dqp-ct-opacity-val').textContent = cop + '%';
 
-      if ($('dqp-ct-style')) $('dqp-ct-style').value = cfg.contourStyle || 'standard';
+      const ctStyle = cfg.contourStyle || 'standard';
+      if ($('dqp-ct-style')) $('dqp-ct-style').value = ctStyle;
       const pal = cfg.contourPalette || 'sepia';
       if ($('dqp-ct-palette')) $('dqp-ct-palette').value = pal;
       if ($('dqp-ct-color')) {
         $('dqp-ct-color').value = cfg.contourColor || '#47370a';
         $('dqp-ct-color').hidden = (pal !== 'custom');
       }
+      if ($('dqp-ct-formlines')) $('dqp-ct-formlines').checked = cfg.formLinesEnabled !== false;
 
       // Спойлер 1: Подписи
       const lblOn = cfg.showLabels !== false;
@@ -1185,7 +1253,16 @@
       const ls = cfg.contourLabelSize ?? 9.5;
       if ($('dqp-lbl-size')) $('dqp-lbl-size').value = ls;
       if ($('dqp-lbl-size-val')) $('dqp-lbl-size-val').textContent = parseFloat(ls).toFixed(1) + ' px';
-      if ($('dqp-lbl-style')) $('dqp-lbl-style').value = cfg.contourLabelStyle || 'halo';
+
+      const lblStyle = cfg.contourLabelStyle || 'halo';
+      if ($('dqp-lbl-style')) $('dqp-lbl-style').value = lblStyle;
+      if ($('dqp-lbl-halo-wrap')) $('dqp-lbl-halo-wrap').classList.toggle('dqp-dimmed', lblStyle === 'break');
+
+      const hw = cfg.contourLabelHaloWidth ?? 3.0;
+      if ($('dqp-lbl-halow')) $('dqp-lbl-halow').value = hw;
+      if ($('dqp-lbl-halow-val')) $('dqp-lbl-halow-val').textContent = parseFloat(hw).toFixed(1) + ' px';
+      if ($('dqp-lbl-halocol')) $('dqp-lbl-halocol').value = cfg.contourLabelHaloColor || '#f7f1e1';
+
       const cm = cfg.contourLabelColorMode || 'auto';
       if ($('dqp-lbl-colmode')) $('dqp-lbl-colmode').value = cm;
       if ($('dqp-lbl-col')) {
@@ -1194,10 +1271,25 @@
       }
       if ($('dqp-lbl-break')) $('dqp-lbl-break').checked = cfg.contourLabelBreak !== false;
       if ($('dqp-lbl-unit')) $('dqp-lbl-unit').checked = !!cfg.contourLabelUnit;
+      if ($('dqp-lbl-bold')) $('dqp-lbl-bold').checked = cfg.contourLabelBold !== false;
 
-      // Спойлер 2: Геометрия
-      if ($('dqp-ct-smooth')) $('dqp-ct-smooth').value = cfg.contourSmoothing || 'chaikin';
-      if ($('dqp-ct-formlines')) $('dqp-ct-formlines').checked = cfg.formLinesEnabled !== false;
+      // Спойлер 2: Геометрия и штрих руки
+      const ctSmooth = cfg.contourSmoothing || 'chaikin';
+      if ($('dqp-ct-smooth')) {
+        $('dqp-ct-smooth').value = ctSmooth;
+        $('dqp-ct-smooth').disabled = (ctStyle === 'tanaka');
+      }
+      if ($('dqp-ct-hand-wrap')) {
+        $('dqp-ct-hand-wrap').classList.toggle('dqp-dimmed', ctStyle === 'tanaka' || ctSmooth !== 'chaikin');
+      }
+      const roughPct = Math.round((cfg.contourRoughness ?? 0.45) * 100);
+      if ($('dqp-ct-rough')) $('dqp-ct-rough').value = roughPct;
+      if ($('dqp-ct-rough-val')) $('dqp-ct-rough-val').textContent = roughPct + '%';
+
+      const pressPct = Math.round((cfg.contourHandPressure ?? 0.1) * 100);
+      if ($('dqp-ct-pressure')) $('dqp-ct-pressure').value = pressPct;
+      if ($('dqp-ct-pressure-val')) $('dqp-ct-pressure-val').textContent = pressPct + '%';
+
       if ($('dqp-ct-cliff')) $('dqp-ct-cliff').checked = cfg.cliffHairlines !== false;
       const tapOn = !!cfg.taperWithElevation;
       if ($('dqp-ct-taper')) $('dqp-ct-taper').checked = tapOn;
@@ -1584,7 +1676,18 @@
     // --- Слушатели режима ГОРИЗОНТАЛИ ---
     $('dqp-ct-step').onchange = e => {
       const v = e.target.value;
-      setCfg({ contourStep: v === 'auto' ? 'auto' : parseInt(v, 10) });
+      const stepVal = v === 'auto' ? 'auto' : parseInt(v, 10);
+      setCfg({ contourStep: stepVal }, true);
+      requestAnimationFrame(() => clampPanelPosition(false));
+      if (stepVal === 2 && WM.ui && WM.ui.showToast) {
+        const z = WM.map ? WM.map.getZoom() : 14;
+        WM.ui.showToast(
+          z < 13
+            ? '〰️ Шаг 2 м включён (активируется с зума 13+, полушаг 1 м — с 14+)'
+            : '〰️ Включена условная модель: шаг 2 м (полушаг 1 м)',
+          2800
+        );
+      }
     };
     $('dqp-ct-blend').onchange = e => setCfg({ contourBlendMode: e.target.value });
     $('dqp-ct-width').oninput = e => {
@@ -1597,9 +1700,64 @@
       $('dqp-ct-opacity-val').textContent = v + '%';
       setCfg({ contourOpacity: v / 100 });
     };
-    $('dqp-ct-style').onchange = e => setCfg({ contourStyle: e.target.value });
+    $('dqp-ct-style').onchange = e => setCfg({ contourStyle: e.target.value }, true);
     $('dqp-ct-palette').onchange = e => setCfg({ contourPalette: e.target.value }, true);
-    $('dqp-ct-color').oninput = e => setCfg({ contourColor: e.target.value, contourPalette: 'custom' });
+    $('dqp-ct-color').oninput = e => {
+      $('dqp-ct-palette').value = 'custom';
+      setCfg({ contourColor: e.target.value, contourPalette: 'custom' });
+    };
+    $('dqp-ct-formlines').onchange = e => setCfg({ formLinesEnabled: e.target.checked }, true);
+
+    // Подписи
+    $('dqp-lbl-on').onchange = e => setCfg({ showLabels: e.target.checked }, true);
+    $('dqp-lbl-scope').onchange = e => setCfg({ contourLabelScope: e.target.value });
+    $('dqp-lbl-orient').onchange = e => setCfg({ contourLabelOrient: e.target.value });
+    $('dqp-lbl-density').oninput = e => {
+      const v = parseInt(e.target.value, 10);
+      $('dqp-lbl-density-val').textContent = v + '%';
+      setCfg({ contourLabelDensity: v / 100 });
+    };
+    $('dqp-lbl-size').oninput = e => {
+      const v = parseFloat(e.target.value);
+      $('dqp-lbl-size-val').textContent = v.toFixed(1) + ' px';
+      setCfg({ contourLabelSize: v });
+    };
+    $('dqp-lbl-style').onchange = e => setCfg({ contourLabelStyle: e.target.value }, true);
+    $('dqp-lbl-halow').oninput = e => {
+      const v = parseFloat(e.target.value);
+      $('dqp-lbl-halow-val').textContent = v.toFixed(1) + ' px';
+      setCfg({ contourLabelHaloWidth: v });
+    };
+    $('dqp-lbl-halocol').oninput = e => setCfg({ contourLabelHaloColor: e.target.value });
+    $('dqp-lbl-colmode').onchange = e => setCfg({ contourLabelColorMode: e.target.value }, true);
+    $('dqp-lbl-col').oninput = e => {
+      $('dqp-lbl-colmode').value = 'custom';
+      setCfg({ contourLabelColor: e.target.value, contourLabelColorMode: 'custom' });
+    };
+    $('dqp-lbl-break').onchange = e => setCfg({ contourLabelBreak: e.target.checked });
+    $('dqp-lbl-unit').onchange = e => setCfg({ contourLabelUnit: e.target.checked });
+    $('dqp-lbl-bold').onchange = e => setCfg({ contourLabelBold: e.target.checked });
+
+    // Геометрия линий и штрих руки
+    $('dqp-ct-smooth').onchange = e => setCfg({ contourSmoothing: e.target.value }, true);
+    $('dqp-ct-rough').oninput = e => {
+      const v = parseInt(e.target.value, 10);
+      $('dqp-ct-rough-val').textContent = v + '%';
+      setCfg({ contourRoughness: v / 100 });
+    };
+    $('dqp-ct-pressure').oninput = e => {
+      const v = parseInt(e.target.value, 10);
+      $('dqp-ct-pressure-val').textContent = v + '%';
+      setCfg({ contourHandPressure: v / 100 });
+    };
+    $('dqp-ct-cliff').onchange = e => setCfg({ cliffHairlines: e.target.checked });
+    $('dqp-ct-taper').onchange = e => setCfg({ taperWithElevation: e.target.checked }, true);
+    $('dqp-ct-taper-dir').onchange = e => setCfg({ taperDirection: e.target.value });
+    $('dqp-ct-taper-str').oninput = e => {
+      const v = parseInt(e.target.value, 10);
+      $('dqp-ct-taper-str-val').textContent = v + '%';
+      setCfg({ taperStrength: v / 100 });
+    };
 
     // Подписи
     $('dqp-lbl-on').onchange = e => setCfg({ showLabels: e.target.checked }, true);
@@ -1642,6 +1800,11 @@
   function open(mode = 'relief') {
     injectStyles();
     if (!panelEl) buildMarkup();
+
+    if (WM.map && !panelEl._zoomBound) {
+      panelEl._zoomBound = true;
+      WM.map.on('zoomend', scheduleSyncUI);
+    }
 
     if (mode === 'contours' || mode === 'relief') {
       currentMode = mode;
