@@ -1244,6 +1244,9 @@ async function reloadMissingTiles(opts = {}) {
 
   function getEffectiveContourStep(zoom) {
     if (cfg.contourStep !== 'auto' && typeof cfg.contourStep === 'number' && cfg.contourStep > 0) {
+      if (cfg.contourStep <= 2 && zoom < 13) {
+        return zoom < 12 ? 10 : 5;
+      }
       return cfg.contourStep;
     }
     if (zoom >= 16) return 5;
@@ -2033,11 +2036,24 @@ async function reloadMissingTiles(opts = {}) {
     const cellW = 256.0 / COLS;
     const cellH = 256.0 / ROWS;
 
-    let smoothed = paddedImg._contourSmoothed;
+    const baseStep = getEffectiveContourStep(zoom);
+    const isFineContours = baseStep <= 2;
+    const cellMetersDen = Math.max(1.0, cellW * ((156543.03392 * Math.cos(((centerLatLng ? centerLatLng.lat : 55) * Math.PI) / 180)) / Math.pow(2, zoom)));
+    const formSlopeMax = cfg.formLinesSlopeMax || 0.035;
+    const useFormLines = !!cfg.formLinesEnabled && (!isFineContours || zoom >= 14);
+    const loopStep = useFormLines ? (baseStep * 0.5) : baseStep;
+
+    const maxSafePadCells = Math.max(2, Math.floor(B / Math.max(1, S / COLS)) - 1);
+    const fineBoxR = isFineContours
+      ? clamp(Math.round(26.0 / Math.max(1.0, cellMetersDen) / 1.15), 1, Math.min(4, Math.floor(maxSafePadCells / 3)))
+      : 0;
+    const smoothProfileKey = isFineContours ? `fine:${fineBoxR}` : 'std';
+
+    let smoothed = (paddedImg._contourSmoothKey === smoothProfileKey) ? paddedImg._contourSmoothed : null;
     let minH = paddedImg._contourMinH;
     let maxH = paddedImg._contourMaxH;
 
-    // Считаем сглаженную сетку высот ТОЛЬКО один раз на тайл:
+    // Считаем сглаженную сетку высот один раз на тайл для текущего профиля сглаживания
     if (!smoothed) {
       let data = paddedImg._demData;
       if (!data) {
@@ -2046,7 +2062,7 @@ async function reloadMissingTiles(opts = {}) {
         paddedImg._demData = data;
       }
 
-      const PAD = 2;
+      const PAD = isFineContours ? Math.max(3, fineBoxR * 3) : 2;
       const gridW = COLS + 1 + PAD * 2;
       const gridH = ROWS + 1 + PAD * 2;
       const rawGrid = new Float32Array(gridW * gridH);
@@ -2054,21 +2070,46 @@ async function reloadMissingTiles(opts = {}) {
       let rawMin = Infinity, rawMax = -Infinity;
       let validCount = 0;
 
+      const decodePxH = (px, py) => {
+        const idx = (py * P + px) * 4;
+        if (data[idx + 3] < 30) return -99999;
+        const h = (data[idx] * 256 + data[idx + 1] + data[idx + 2] / 256) - 32768;
+        return h < -1000 ? -99999 : h;
+      };
+
       for (let r = -PAD; r <= ROWS + PAD; r++) {
-        const py = Math.min(P - 1, Math.max(0, Math.round(B + r * (S / ROWS))));
+        const fy = Math.min(P - 1, Math.max(0, B + r * (S / ROWS)));
         const gRow = r + PAD;
         const rowOff = gRow * gridW;
 
         for (let c = -PAD; c <= COLS + PAD; c++) {
-          const px = Math.min(P - 1, Math.max(0, Math.round(B + c * (S / COLS))));
-          const idx = (py * P + px) * 4;
+          const fx = Math.min(P - 1, Math.max(0, B + c * (S / COLS)));
+          let h;
 
-          if (data[idx + 3] < 30) {
-            rawGrid[rowOff + (c + PAD)] = -99999;
-            continue;
+          if (isFineContours) {
+            // Билинейная выборка для сглаживания переходов между пикселями 30-м сетки
+            const x0 = fx | 0;
+            const y0 = fy | 0;
+            const x1 = Math.min(P - 1, x0 + 1);
+            const y1 = Math.min(P - 1, y0 + 1);
+            const dx = fx - x0;
+            const dy = fy - y0;
+            const h00 = decodePxH(x0, y0);
+            if (h00 < -1000) {
+              h = -99999;
+            } else {
+              const h10 = decodePxH(x1, y0);
+              const h01 = decodePxH(x0, y1);
+              const h11 = decodePxH(x1, y1);
+              const v10 = h10 > -1000 ? h10 : h00;
+              const v01 = h01 > -1000 ? h01 : h00;
+              const v11 = h11 > -1000 ? h11 : v01;
+              h = (h00 * (1 - dx) + v10 * dx) * (1 - dy) + (v01 * (1 - dx) + v11 * dx) * dy;
+            }
+          } else {
+            h = decodePxH(Math.round(fx), Math.round(fy));
           }
 
-          const h = (data[idx] * 256 + data[idx + 1] + data[idx + 2] / 256) - 32768;
           if (h < -1000) {
             rawGrid[rowOff + (c + PAD)] = -99999;
             continue;
@@ -2083,55 +2124,133 @@ async function reloadMissingTiles(opts = {}) {
 
       if (validCount < 16 || rawMin === Infinity) return canvas;
 
-      // Сепарабельное 1D-сглаживание (в 2.5 раза быстрее двумерного цикла 5x5)
-      const tempH = new Float32Array((COLS + 1) * gridH);
-      for (let r = 0; r < gridH; r++) {
-        const rIn = r * gridW;
-        const rOut = r * (COLS + 1);
-        for (let c = 0; c <= COLS; c++) {
-          const cRaw = c + PAD;
-          const cVal = rawGrid[rIn + cRaw];
-          if (cVal < -1000) {
-            tempH[rOut + c] = -99999;
-            continue;
-          }
-          let acc = cVal * 6, wAcc = 6;
-          const vL1 = rawGrid[rIn + cRaw - 1], vR1 = rawGrid[rIn + cRaw + 1];
-          const vL2 = rawGrid[rIn + cRaw - 2], vR2 = rawGrid[rIn + cRaw + 2];
-          if (vL1 > -1000) { acc += vL1 * 4; wAcc += 4; }
-          if (vR1 > -1000) { acc += vR1 * 4; wAcc += 4; }
-          if (vL2 > -1000) { acc += vL2; wAcc += 1; }
-          if (vR2 > -1000) { acc += vR2; wAcc += 1; }
-          tempH[rOut + c] = acc / wAcc;
-        }
-      }
-
       smoothed = new Float32Array((COLS + 1) * (ROWS + 1));
-      minH = Infinity; maxH = -Infinity;
-      for (let r = 0; r <= ROWS; r++) {
-        const rRaw = r + PAD;
-        const outRow = r * (COLS + 1);
-        for (let c = 0; c <= COLS; c++) {
-          const cVal = tempH[rRaw * (COLS + 1) + c];
-          if (cVal < -1000) {
-            smoothed[outRow + c] = -99999;
-            continue;
+      minH = Infinity;
+      maxH = -Infinity;
+
+      if (isFineContours) {
+        // 3-проходный сепарабельный box-blur (гауссова аппроксимация без швов на стыке тайлов)
+        const N = gridW * gridH;
+        const valA = new Float32Array(N);
+        const wtA = new Float32Array(N);
+        const valB = new Float32Array(N);
+        const wtB = new Float32Array(N);
+
+        for (let i = 0; i < N; i++) {
+          if (rawGrid[i] > -1000) {
+            valA[i] = rawGrid[i];
+            wtA[i] = 1.0;
           }
-          let acc = cVal * 6, wAcc = 6;
-          const vU1 = tempH[(rRaw - 1) * (COLS + 1) + c], vD1 = tempH[(rRaw + 1) * (COLS + 1) + c];
-          const vU2 = tempH[(rRaw - 2) * (COLS + 1) + c], vD2 = tempH[(rRaw + 2) * (COLS + 1) + c];
-          if (vU1 > -1000) { acc += vU1 * 4; wAcc += 4; }
-          if (vD1 > -1000) { acc += vD1 * 4; wAcc += 4; }
-          if (vU2 > -1000) { acc += vU2; wAcc += 1; }
-          if (vD2 > -1000) { acc += vD2; wAcc += 1; }
-          const val = acc / wAcc;
-          smoothed[outRow + c] = val;
-          if (val < minH) minH = val;
-          if (val > maxH) maxH = val;
+        }
+
+        const br = fineBoxR;
+        const bw = 2 * br + 1;
+
+        for (let pass = 0; pass < 3; pass++) {
+          // Горизонтальный проход (A -> B)
+          for (let y = 0; y < gridH; y++) {
+            const row = y * gridW;
+            let sV = 0, sW = 0;
+            for (let k = -br; k <= br; k++) {
+              const sx = k < 0 ? 0 : (k >= gridW ? gridW - 1 : k);
+              sV += valA[row + sx];
+              sW += wtA[row + sx];
+            }
+            for (let x = 0; x < gridW; x++) {
+              valB[row + x] = sV / bw;
+              wtB[row + x] = sW / bw;
+              const addX = x + br + 1 < gridW ? x + br + 1 : gridW - 1;
+              const subX = x - br > 0 ? x - br : 0;
+              sV += valA[row + addX] - valA[row + subX];
+              sW += wtA[row + addX] - wtA[row + subX];
+            }
+          }
+          // Вертикальный проход (B -> A)
+          for (let x = 0; x < gridW; x++) {
+            let sV = 0, sW = 0;
+            for (let k = -br; k <= br; k++) {
+              const sy = k < 0 ? 0 : (k >= gridH ? gridH - 1 : k);
+              const idx = sy * gridW + x;
+              sV += valB[idx];
+              sW += wtB[idx];
+            }
+            for (let y = 0; y < gridH; y++) {
+              const outIdx = y * gridW + x;
+              valA[outIdx] = sV / bw;
+              wtA[outIdx] = sW / bw;
+              const addY = y + br + 1 < gridH ? y + br + 1 : gridH - 1;
+              const subY = y - br > 0 ? y - br : 0;
+              sV += valB[addY * gridW + x] - valB[subY * gridW + x];
+              sW += wtB[addY * gridW + x] - wtB[subY * gridW + x];
+            }
+          }
+        }
+
+        for (let r = 0; r <= ROWS; r++) {
+          const gRow = r + PAD;
+          const outRow = r * (COLS + 1);
+          for (let c = 0; c <= COLS; c++) {
+            const gIdx = gRow * gridW + (c + PAD);
+            if (rawGrid[gIdx] < -1000 || wtA[gIdx] <= 0.25) {
+              smoothed[outRow + c] = -99999;
+              continue;
+            }
+            const val = valA[gIdx] / wtA[gIdx];
+            smoothed[outRow + c] = val;
+            if (val < minH) minH = val;
+            if (val > maxH) maxH = val;
+          }
+        }
+      } else {
+        // Штатное сепарабельное 1D-сглаживание для шага 5 м+
+        const tempH = new Float32Array((COLS + 1) * gridH);
+        for (let r = 0; r < gridH; r++) {
+          const rIn = r * gridW;
+          const rOut = r * (COLS + 1);
+          for (let c = 0; c <= COLS; c++) {
+            const cRaw = c + PAD;
+            const cVal = rawGrid[rIn + cRaw];
+            if (cVal < -1000) {
+              tempH[rOut + c] = -99999;
+              continue;
+            }
+            let acc = cVal * 6, wAcc = 6;
+            const vL1 = rawGrid[rIn + cRaw - 1], vR1 = rawGrid[rIn + cRaw + 1];
+            const vL2 = rawGrid[rIn + cRaw - 2], vR2 = rawGrid[rIn + cRaw + 2];
+            if (vL1 > -1000) { acc += vL1 * 4; wAcc += 4; }
+            if (vR1 > -1000) { acc += vR1 * 4; wAcc += 4; }
+            if (vL2 > -1000) { acc += vL2; wAcc += 1; }
+            if (vR2 > -1000) { acc += vR2; wAcc += 1; }
+            tempH[rOut + c] = acc / wAcc;
+          }
+        }
+
+        for (let r = 0; r <= ROWS; r++) {
+          const rRaw = r + PAD;
+          const outRow = r * (COLS + 1);
+          for (let c = 0; c <= COLS; c++) {
+            const cVal = tempH[rRaw * (COLS + 1) + c];
+            if (cVal < -1000) {
+              smoothed[outRow + c] = -99999;
+              continue;
+            }
+            let acc = cVal * 6, wAcc = 6;
+            const vU1 = tempH[(rRaw - 1) * (COLS + 1) + c], vD1 = tempH[(rRaw + 1) * (COLS + 1) + c];
+            const vU2 = tempH[(rRaw - 2) * (COLS + 1) + c], vD2 = tempH[(rRaw + 2) * (COLS + 1) + c];
+            if (vU1 > -1000) { acc += vU1 * 4; wAcc += 4; }
+            if (vD1 > -1000) { acc += vD1 * 4; wAcc += 4; }
+            if (vU2 > -1000) { acc += vU2; wAcc += 1; }
+            if (vD2 > -1000) { acc += vD2; wAcc += 1; }
+            const val = acc / wAcc;
+            smoothed[outRow + c] = val;
+            if (val < minH) minH = val;
+            if (val > maxH) maxH = val;
+          }
         }
       }
 
       paddedImg._contourSmoothed = smoothed;
+      paddedImg._contourSmoothKey = smoothProfileKey;
       paddedImg._contourMinH = minH;
       paddedImg._contourMaxH = maxH;
     }
@@ -2178,11 +2297,6 @@ async function reloadMissingTiles(opts = {}) {
       sunDir2D = normalizeVec3([sunLighting.sunVec[0], -sunLighting.sunVec[1], 0.0]);
     }
 
-    const baseStep = getEffectiveContourStep(zoom);
-    const cellMetersDen = Math.max(1.0, cellW * ((156543.03392 * Math.cos(((centerLatLng ? centerLatLng.lat : 55) * Math.PI) / 180)) / Math.pow(2, zoom)));
-    const formSlopeMax = cfg.formLinesSlopeMax || 0.04;
-    const useFormLines = !!cfg.formLinesEnabled;
-    const loopStep = useFormLines ? (baseStep * 0.5) : baseStep;
     const safeMinH = Math.max(1.5, minH);
     const startIso = Math.ceil(safeMinH / loopStep) * loopStep;
     const firstContour = Math.max(loopStep, startIso);
@@ -2202,9 +2316,9 @@ async function reloadMissingTiles(opts = {}) {
         const bl = smoothed[(r + 1) * (COLS + 1) + c], br = smoothed[(r + 1) * (COLS + 1) + c + 1];
         if (tl < -1000 || tr < -1000 || bl < -1000 || br < -1000) continue;
         const lo = Math.min(tl, tr, bl, br), hi = Math.max(tl, tr, bl, br);
-        if (hi - lo < 0.05) continue;
-        let k0 = Math.floor(lo / loopStep) + 1; if (k0 < kFirst) k0 = kFirst;
-        let k1 = Math.floor(hi / loopStep);     if (k1 > kLast)  k1 = kLast;
+        if (hi <= lo) continue;
+        let k0 = Math.floor(lo / loopStep - 1e-6) + 1; if (k0 < kFirst) k0 = kFirst;
+        let k1 = Math.floor(hi / loopStep + 1e-6);     if (k1 > kLast)  k1 = kLast;
         for (let k = k0; k <= k1; k++) {
           const bIdx = k - kFirst;
           if (bIdx >= 0 && bIdx < numBuckets) {
@@ -2274,8 +2388,11 @@ async function reloadMissingTiles(opts = {}) {
         const cellSlope = isHalfStep ? Math.hypot(dzdx, dzdy) / cellMetersDen : 0.0;
         const cellDiff = cMax - cMin;
 
-        if (isHalfStep && cellDiff <= 2.05 && cellSlope < (formSlopeMax * 0.3)) {
-          continue;
+        if (isHalfStep && isFineContours) {
+          const halfGapPx = (loopStep * cellW) / Math.max(1e-4, cellSlope * cellMetersDen);
+          if (halfGapPx < 3.0) {
+            continue;
+          }
         }
 
         const addSeg = (pA, pB) => {
@@ -2362,7 +2479,37 @@ async function reloadMissingTiles(opts = {}) {
         }
       } else if (useChaikin) {
         let polylineList = buildPolylinesFast(segments);
-        builtPolys = polylineList; // <-- Сохраняем, чтобы не пересчитывать второй раз
+
+        if (isFineContours && polylineList.length) {
+          const minLoopSpan = isHalfStep ? 20 : 12;
+          polylineList = polylineList.filter(poly => {
+            if (poly.length < 2) return false;
+            const closed = Math.hypot(
+              poly[0][0] - poly[poly.length - 1][0],
+              poly[0][1] - poly[poly.length - 1][1]
+            ) < 2.0;
+            if (!closed) return true;
+
+            let pMinX = 256, pMaxX = 0, pMinY = 256, pMaxY = 0;
+            for (let k = 0; k < poly.length; k++) {
+              const px = poly[k][0], py = poly[k][1];
+              if (px < pMinX) pMinX = px;
+              if (px > pMaxX) pMaxX = px;
+              if (py < pMinY) pMinY = py;
+              if (py > pMaxY) pMaxY = py;
+            }
+            const touchesEdge = pMinX <= 2 || pMaxX >= 254 || pMinY <= 2 || pMaxY >= 254;
+            if (touchesEdge) return true;
+            return ((pMaxX - pMinX) + (pMaxY - pMinY)) >= minLoopSpan;
+          });
+          if (!polylineList.length) {
+            ctx.restore();
+            continue;
+          }
+        }
+
+        builtPolys = polylineList;
+
 
         ctx.strokeStyle = baseStrokeColor;
         ctx.lineWidth = targetWidth;
@@ -6373,12 +6520,9 @@ async function reloadMissingTiles(opts = {}) {
     };
 
     let eq = 0, tot = 0;
-    const xStart = B;
-    const xEnd = Math.min(P - 1, B + S - 1);
-    const yStart = B;
-    const yEnd = Math.min(P, B + S);
-    for (let y = yStart; y < yEnd; y += 2) {
-      for (let x = xStart; x < xEnd; x++) {
+
+    for (let y = 0; y < P; y += 4) {
+      for (let x = 0; x < P - 1; x += 2) {
         const o = (y * P + x) * 4;
         if (!isLandPx(o) || !isLandPx(o + 4)) continue;
         tot++;
@@ -6390,7 +6534,8 @@ async function reloadMissingTiles(opts = {}) {
     const n = Math.PI - (2 * Math.PI * (coords.y + 0.5)) / Math.pow(2, coords.z);
     const lat = Math.atan(Math.sinh(n));
     const mpp = (156543.03392 * Math.cos(lat)) / Math.pow(2, coords.z) / (S / 256);
-    const r = clamp(Math.round((cfg.demDeblockSigmaM || 60) / mpp), 2, 18);
+    const maxR = Math.max(4, Math.floor((B - 12) / 3));
+    const r = clamp(Math.round((cfg.demDeblockSigmaM || 60) / mpp), 2, Math.min(10, maxR));
 
     const N = P * P;
     if (!_dbHm || _dbHm.length !== N) {
@@ -8873,6 +9018,9 @@ async function reloadMissingTiles(opts = {}) {
     const selStep = document.getElementById('dem-hud-step-select');
     if (selStep) selStep.value = cfg.contourStep || 'auto';
 
+    const step2Note = document.getElementById('dem-hud-step2-note');
+    if (step2Note) step2Note.hidden = (Number(cfg.contourStep) !== 2);
+
     const sliderWidth = document.getElementById('dem-hud-width-slider');
     const valWidth = document.getElementById('dem-hud-width-val');
     if (sliderWidth && valWidth) {
@@ -10627,7 +10775,17 @@ async function reloadMissingTiles(opts = {}) {
 
     document.getElementById('dem-hud-step-select')?.addEventListener('change', (e) => {
       const v = e.target.value;
-      WM.demRelief.setConfig({ contourStep: v === 'auto' ? 'auto' : parseInt(v, 10) });
+      const stepVal = v === 'auto' ? 'auto' : parseInt(v, 10);
+      WM.demRelief.setConfig({ contourStep: stepVal });
+      if (stepVal === 2 && WM.ui && WM.ui.showToast) {
+        const z = WM.map ? WM.map.getZoom() : 14;
+        WM.ui.showToast(
+          z < 13
+            ? '〰️ Шаг 2 м включён (активируется с зума 13+, полушаг 1 м — с 14+)'
+            : '〰️ Включена условная модель: шаг 2 м (полушаг 1 м)',
+          2800
+        );
+      }
     });
 
     document.getElementById('dem-hud-width-slider')?.addEventListener('input', (e) => {
