@@ -967,6 +967,9 @@ function enforceHiddenLayerSpoilers(visArg) {
         if (WM.audibility && WM.audibility.isActive && WM.audibility.isActive()) {
           WM.audibility.toggle();
         }
+        if (WM.vectorOverlays && WM.vectorOverlays.isEnabled && WM.vectorOverlays.isEnabled()) {
+          if (WM.vectorOverlays.setEnabled) WM.vectorOverlays.setEnabled(false);
+        }
         try { localStorage.setItem('wm_overlay_osm_tracks', 'false'); } catch (e) {}
         isProgrammaticLayerChange = true;
         if (map.hasLayer(viewshedLayer)) map.removeLayer(viewshedLayer);
@@ -1247,7 +1250,8 @@ function enforceHiddenLayerSpoilers(visArg) {
     { id: 'solar', title: '☀️ Накопление света (за день)', spoilerId: 'spoiler-to-solar' },
     { id: 'flood', title: '🌊 Разлив рек (паводок)', spoilerId: 'spoiler-to-flood' },
     { id: 'snow', title: '❄️ Снежный покров (прогноз)', spoilerId: 'spoiler-to-snow' },
-    { id: 'osmTracks', title: '〰️ Треки OSM (GPS-линии)' }
+    { id: 'osmTracks', title: '〰️ Треки OSM (GPS-линии)' },
+    { id: 'vectorOverlays', title: '📂 Векторные слои (KML/PLT)', manager: true }
   ];
 
   function isOsmTracksEnabled() {
@@ -1272,11 +1276,11 @@ function enforceHiddenLayerSpoilers(visArg) {
     if (window.updateQuickSwapUI) window.updateQuickSwapUI();
     return on;
   }
-
-  function isAnalysisItemEnabled(id, toCfg) {
+function isAnalysisItemEnabled(id, toCfg) {
     if (id === 'viewshed') return !!(WM.viewshed && WM.viewshed.isActive && WM.viewshed.isActive());
     if (id === 'audibility') return !!(WM.audibility && WM.audibility.isActive && WM.audibility.isActive());
     if (id === 'osmTracks') return isOsmTracksEnabled();
+    if (id === 'vectorOverlays') return !!(WM.vectorOverlays && WM.vectorOverlays.isEnabled && WM.vectorOverlays.isEnabled());
     return !!(toCfg[id] && toCfg[id].enabled);
   }
 
@@ -1587,11 +1591,12 @@ function enforceHiddenLayerSpoilers(visArg) {
    _createAnalysisLabels() {
       const toCfg = (WM.terrainOverlays && WM.terrainOverlays.getConfig) ? WM.terrainOverlays.getConfig() : {};
       return ANALYSIS_OVERLAY_ITEMS.map(item => {
+        const hasActionBtn = !!(item.spoilerId || item.manager);
         const lbl = document.createElement('label');
-        if (item.spoilerId) lbl.className = 'wm-lc-analysis-row';
+        if (hasActionBtn) lbl.className = 'wm-lc-analysis-row';
 
         const holder = document.createElement('span');
-        if (item.spoilerId) holder.className = 'wm-lc-analysis-main';
+        if (hasActionBtn) holder.className = 'wm-lc-analysis-main';
 
         const inp = document.createElement('input');
         inp.type = 'checkbox';
@@ -1613,6 +1618,10 @@ function enforceHiddenLayerSpoilers(visArg) {
             }
           } else if (item.id === 'osmTracks') {
             setOsmTracksEnabled(wantOn);
+          } else if (item.id === 'vectorOverlays') {
+            if (WM.vectorOverlays && WM.vectorOverlays.setEnabled) {
+              WM.vectorOverlays.setEnabled(wantOn);
+            }
           } else if (WM.terrainOverlays && WM.terrainOverlays.toggleLayer) {
             WM.terrainOverlays.toggleLayer(item.id, wantOn);
           }
@@ -1621,18 +1630,20 @@ function enforceHiddenLayerSpoilers(visArg) {
         });
 
         const span = document.createElement('span');
-        if (item.spoilerId) span.className = 'wm-lc-analysis-title';
+        if (hasActionBtn) span.className = 'wm-lc-analysis-title';
         span.textContent = item.title;
 
         holder.append(inp, span);
         lbl.appendChild(holder);
 
-        if (item.spoilerId) {
+        if (hasActionBtn) {
           const gearBtn = document.createElement('button');
           gearBtn.type = 'button';
           gearBtn.className = 'wm-lc-gear-btn';
-          gearBtn.textContent = '⚙️';
-          gearBtn.title = 'Открыть настройки в меню рельефа';
+          gearBtn.textContent = item.manager ? '📂' : '⚙️';
+          gearBtn.title = item.manager
+            ? 'Открыть менеджер векторных слоёв (KML / KMZ / PLT)'
+            : 'Открыть настройки в меню рельефа';
           const stopEvt = (e) => e.stopPropagation();
           gearBtn.addEventListener('mousedown', stopEvt);
           gearBtn.addEventListener('touchstart', stopEvt, { passive: true });
@@ -1642,7 +1653,11 @@ function enforceHiddenLayerSpoilers(visArg) {
             if (layersControl && typeof layersControl.collapse === 'function') {
               layersControl.collapse();
             }
-            if (WM.demRelief && WM.demRelief.openHud) {
+            if (item.manager && item.id === 'vectorOverlays') {
+              if (WM.vectorOverlays && WM.vectorOverlays.open) {
+                WM.vectorOverlays.open();
+              }
+            } else if (WM.demRelief && WM.demRelief.openHud) {
               WM.demRelief.openHud('tools', item.spoilerId);
             }
           });
@@ -2328,7 +2343,8 @@ function enforceHiddenLayerSpoilers(visArg) {
       { id: 'solar', icon: '☀️', name: 'Накопление света (за день)' },
       { id: 'flood', icon: '🌊', name: 'Разлив рек (паводок)' },
       { id: 'snow', icon: '❄️', name: 'Снежный покров (прогноз)' },
-      { id: 'osmTracks', icon: '〰️', name: 'Треки OSM (GPS-линии)' }
+      { id: 'osmTracks', icon: '〰️', name: 'Треки OSM (GPS-линии)' },
+      { id: 'vectorOverlays', icon: '📂', name: 'Векторные слои (KML/PLT)' }
     ];
 
     analysisMeta.forEach(a => {
@@ -2358,6 +2374,10 @@ function enforceHiddenLayerSpoilers(visArg) {
             }
           } else if (a.id === 'osmTracks') {
             next = setOsmTracksEnabled(!isOsmTracksEnabled());
+          } else if (a.id === 'vectorOverlays') {
+            if (WM.vectorOverlays && WM.vectorOverlays.toggle) {
+              next = WM.vectorOverlays.toggle();
+            }
           } else if (WM.terrainOverlays && WM.terrainOverlays.toggleLayer) {
             const cur = !!(WM.terrainOverlays.getConfig?.()?.[a.id]?.enabled);
             next = !cur;
@@ -3442,6 +3462,10 @@ if (!localStorage.getItem('wm_app_profile_v1') && !localStorage.getItem('wm_view
     await WM.imageOverlay.init(map);
   }
 
+  if (WM.vectorOverlays && WM.vectorOverlays.init) {
+    await WM.vectorOverlays.init(map);
+  }
+
   syncOverlayMode();
 
   // ==================== ВСТАВЛЯТЬ СТРОГО СЮДА ====================
@@ -3462,6 +3486,18 @@ if (!localStorage.getItem('wm_app_profile_v1') && !localStorage.getItem('wm_view
           return false;
         }
         return origToggle(...args);
+      };
+    }
+
+    if (WM.vectorOverlays && typeof WM.vectorOverlays.setEnabled === 'function' && !WM.vectorOverlays._visGuarded) {
+      WM.vectorOverlays._visGuarded = true;
+      const origVoSet = WM.vectorOverlays.setEnabled.bind(WM.vectorOverlays);
+      WM.vectorOverlays.setEnabled = function (enabled, ...rest) {
+        if (enabled && !isEnforcingHiddenSpoilers && getLayersPanelVis().analysis === false) {
+          warnHidden('Слои наложения и анализа');
+          return origVoSet(false, ...rest);
+        }
+        return origVoSet(enabled, ...rest);
       };
     }
 
