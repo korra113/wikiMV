@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'wm-shell-v114';
+const SHELL_CACHE = 'wm-shell-v115';
 const FALLBACK_CACHE = 'wm-fallback-v2';
 const TILES_CACHE = 'wm-tiles-v1';
 const MAX_CACHED_TILES = 15000;
@@ -43,6 +43,7 @@ const ASSETS_TO_CACHE = [
   'js/ui.js',
   'js/markers.js',
   'js/imageOverlay.js',
+  'js/vectorOverlays.js',
   'js/sharedMarkers.js',
   'js/geocaching.js',
   'js/suncalc.js',
