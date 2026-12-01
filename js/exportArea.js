@@ -785,73 +785,191 @@
   }
 
   function computeSeamlessContours(demGrid, stepMeters, opts = {}) {
-    const { elev, w, h, pad, totalW, zDem, ds, ox, oy, minH, maxH } = demGrid;
+    const { elev, w, h, pad, totalW, totalH, zDem, ds, ox, oy, bounds, minH, maxH } = demGrid;
     const useFormLines = !!opts.formLines;
     const smooth = opts.smooth !== false;
+    const isFineContours = stepMeters <= 2;
+    const formSlopeMax = opts.formLinesSlopeMax ?? 0.035;
 
-    // Приводим размер сетки к оптимальному шагу Marching Squares (не более 640 по длинной стороне)
-    const maxDim = opts.maxGridDim || 640;
+    const maxDim = opts.maxGridDim || 768;
     const cellStep = Math.max(1, Math.ceil(Math.max(w, h) / maxDim));
     const cols = Math.max(2, Math.floor((w - 1) / cellStep));
     const rows = Math.max(2, Math.floor((h - 1) / cellStep));
-
-    // Собираем и сглаживаем (1D сепарабельный Гаусс) сетку высот
-    const raw = new Float32Array((cols + 1) * (rows + 1));
-    for (let r = 0; r <= rows; r++) {
-      const gy = clamp(Math.round(r * ((h - 1) / rows)), 0, h - 1);
-      const srcRow = (gy + pad) * totalW + pad;
-      const dstRow = r * (cols + 1);
-      for (let c = 0; c <= cols; c++) {
-        const gx = clamp(Math.round(c * ((w - 1) / cols)), 0, w - 1);
-        const v = elev[srcRow + gx];
-        raw[dstRow + c] = v <= -9000 ? -99999 : Math.max(0, v);
-      }
-    }
-
-    const tmp = new Float32Array(raw.length);
     const stride = cols + 1;
-    for (let r = 0; r <= rows; r++) {
-      for (let c = 0; c <= cols; c++) {
-        const cVal = raw[r * stride + c];
-        if (cVal < -1000) { tmp[r * stride + c] = -99999; continue; }
-        let acc = cVal * 6, wAcc = 6;
-        if (c >= 1 && raw[r * stride + c - 1] > -1000) { acc += raw[r * stride + c - 1] * 4; wAcc += 4; }
-        if (c + 1 <= cols && raw[r * stride + c + 1] > -1000) { acc += raw[r * stride + c + 1] * 4; wAcc += 4; }
-        if (c >= 2 && raw[r * stride + c - 2] > -1000) { acc += raw[r * stride + c - 2]; wAcc += 1; }
-        if (c + 2 <= cols && raw[r * stride + c + 2] > -1000) { acc += raw[r * stride + c + 2]; wAcc += 1; }
-        tmp[r * stride + c] = acc / wAcc;
+
+    // Метрический размер одной ячейки Marching Squares и масштаб в px для фильтра полугоризонталей
+    const avgLat = bounds ? (bounds.n + bounds.s) * 0.5 : 55;
+    const mppDem = (156543.03392 * Math.cos(avgLat * DEG)) / Math.pow(2, zDem);
+    const cellMetersX = ((w - 1) / cols) * ds * mppDem;
+    const cellMetersY = ((h - 1) / rows) * ds * mppDem;
+    const cellMeters = Math.max(0.5, (cellMetersX + cellMetersY) * 0.5);
+    const pxPerCell = opts.outW ? (opts.outW / cols) : 4.0;
+
+    // Для шага <= 2 м используем более широкое сглаживание (~26 м) + отступы PAD
+    const fineBoxR = isFineContours
+      ? clamp(Math.round(26.0 / Math.max(1.0, cellMeters) / 1.15), 1, 5)
+      : 0;
+    const PAD = isFineContours ? Math.max(4, fineBoxR * 3) : 2;
+    const gridW = cols + 1 + PAD * 2;
+    const gridH = rows + 1 + PAD * 2;
+
+    const sampleBilinear = (fx, fy) => {
+      const x0 = clamp(Math.floor(fx), 0, totalW - 1);
+      const y0 = clamp(Math.floor(fy), 0, totalH - 1);
+      const x1 = Math.min(totalW - 1, x0 + 1);
+      const y1 = Math.min(totalH - 1, y0 + 1);
+      const dx = clamp(fx - x0, 0, 1);
+      const dy = clamp(fy - y0, 0, 1);
+      const h00 = elev[y0 * totalW + x0];
+      if (h00 <= -9000) return -99999;
+      const h10 = elev[y0 * totalW + x1];
+      const h01 = elev[y1 * totalW + x0];
+      const h11 = elev[y1 * totalW + x1];
+      const v10 = h10 > -9000 ? h10 : h00;
+      const v01 = h01 > -9000 ? h01 : h00;
+      const v11 = h11 > -9000 ? h11 : v01;
+      return (h00 * (1 - dx) + v10 * dx) * (1 - dy) + (v01 * (1 - dx) + v11 * dx) * dy;
+    };
+
+    const rawGrid = new Float32Array(gridW * gridH);
+    for (let r = -PAD; r <= rows + PAD; r++) {
+      const fgy = clamp(pad + r * ((h - 1) / rows), 0, totalH - 1);
+      const dstRow = (r + PAD) * gridW;
+      for (let c = -PAD; c <= cols + PAD; c++) {
+        const fgx = clamp(pad + c * ((w - 1) / cols), 0, totalW - 1);
+        let v;
+        if (isFineContours) {
+          v = sampleBilinear(fgx, fgy);
+        } else {
+          const iv = elev[Math.round(fgy) * totalW + Math.round(fgx)];
+          v = iv <= -9000 ? -99999 : iv;
+        }
+        rawGrid[dstRow + (c + PAD)] = v < -1000 ? -99999 : Math.max(0, v);
       }
     }
 
-    const smoothed = new Float32Array(raw.length);
+    const smoothed = new Float32Array(stride * (rows + 1));
     let sMin = Infinity, sMax = -Infinity;
-    for (let r = 0; r <= rows; r++) {
-      for (let c = 0; c <= cols; c++) {
-        const cVal = tmp[r * stride + c];
-        if (cVal < -1000) { smoothed[r * stride + c] = -99999; continue; }
-        let acc = cVal * 6, wAcc = 6;
-        if (r >= 1 && tmp[(r - 1) * stride + c] > -1000) { acc += tmp[(r - 1) * stride + c] * 4; wAcc += 4; }
-        if (r + 1 <= rows && tmp[(r + 1) * stride + c] > -1000) { acc += tmp[(r + 1) * stride + c] * 4; wAcc += 4; }
-        if (r >= 2 && tmp[(r - 2) * stride + c] > -1000) { acc += tmp[(r - 2) * stride + c]; wAcc += 1; }
-        if (r + 2 <= rows && tmp[(r + 2) * stride + c] > -1000) { acc += tmp[(r + 2) * stride + c]; wAcc += 1; }
-        const val = acc / wAcc;
-        smoothed[r * stride + c] = val;
-        if (val < sMin) sMin = val;
-        if (val > sMax) sMax = val;
+
+    if (isFineContours) {
+      // 3-проходный сепарабельный box-blur для плавных 2-метровых (и 1-метровых) изолиний
+      const N = gridW * gridH;
+      const valA = new Float32Array(N);
+      const wtA = new Float32Array(N);
+      const valB = new Float32Array(N);
+      const wtB = new Float32Array(N);
+
+      for (let i = 0; i < N; i++) {
+        if (rawGrid[i] > -1000) {
+          valA[i] = rawGrid[i];
+          wtA[i] = 1.0;
+        }
+      }
+
+      const br = fineBoxR;
+      const bw = 2 * br + 1;
+
+      for (let pass = 0; pass < 3; pass++) {
+        for (let y = 0; y < gridH; y++) {
+          const row = y * gridW;
+          let sV = 0, sW = 0;
+          for (let k = -br; k <= br; k++) {
+            const sx = clamp(k, 0, gridW - 1);
+            sV += valA[row + sx];
+            sW += wtA[row + sx];
+          }
+          for (let x = 0; x < gridW; x++) {
+            valB[row + x] = sV / bw;
+            wtB[row + x] = sW / bw;
+            const addX = Math.min(gridW - 1, x + br + 1);
+            const subX = Math.max(0, x - br);
+            sV += valA[row + addX] - valA[row + subX];
+            sW += wtA[row + addX] - wtA[row + subX];
+          }
+        }
+        for (let x = 0; x < gridW; x++) {
+          let sV = 0, sW = 0;
+          for (let k = -br; k <= br; k++) {
+            const idx = clamp(k, 0, gridH - 1) * gridW + x;
+            sV += valB[idx];
+            sW += wtB[idx];
+          }
+          for (let y = 0; y < gridH; y++) {
+            const outIdx = y * gridW + x;
+            valA[outIdx] = sV / bw;
+            wtA[outIdx] = sW / bw;
+            const addY = Math.min(gridH - 1, y + br + 1);
+            const subY = Math.max(0, y - br);
+            sV += valB[addY * gridW + x] - valB[subY * gridW + x];
+            sW += wtB[addY * gridW + x] - wtB[subY * gridW + x];
+          }
+        }
+      }
+
+      for (let r = 0; r <= rows; r++) {
+        const gRow = r + PAD;
+        const outRow = r * stride;
+        for (let c = 0; c <= cols; c++) {
+          const gIdx = gRow * gridW + (c + PAD);
+          if (rawGrid[gIdx] < -1000 || wtA[gIdx] <= 0.25) {
+            smoothed[outRow + c] = -99999;
+            continue;
+          }
+          const val = valA[gIdx] / wtA[gIdx];
+          smoothed[outRow + c] = val;
+          if (val < sMin) sMin = val;
+          if (val > sMax) sMax = val;
+        }
+      }
+    } else {
+      // Стандартный сепарабельный Гаусс [1, 4, 6, 4, 1] с учётом PAD = 2
+      const tmp = new Float32Array(stride * gridH);
+      for (let r = 0; r < gridH; r++) {
+        const rIn = r * gridW;
+        const rOut = r * stride;
+        for (let c = 0; c <= cols; c++) {
+          const cr = c + PAD;
+          const cVal = rawGrid[rIn + cr];
+          if (cVal < -1000) { tmp[rOut + c] = -99999; continue; }
+          let acc = cVal * 6, wAcc = 6;
+          if (rawGrid[rIn + cr - 1] > -1000) { acc += rawGrid[rIn + cr - 1] * 4; wAcc += 4; }
+          if (rawGrid[rIn + cr + 1] > -1000) { acc += rawGrid[rIn + cr + 1] * 4; wAcc += 4; }
+          if (rawGrid[rIn + cr - 2] > -1000) { acc += rawGrid[rIn + cr - 2]; wAcc += 1; }
+          if (rawGrid[rIn + cr + 2] > -1000) { acc += rawGrid[rIn + cr + 2]; wAcc += 1; }
+          tmp[rOut + c] = acc / wAcc;
+        }
+      }
+
+      for (let r = 0; r <= rows; r++) {
+        const rr = r + PAD;
+        const outRow = r * stride;
+        for (let c = 0; c <= cols; c++) {
+          const cVal = tmp[rr * stride + c];
+          if (cVal < -1000) { smoothed[outRow + c] = -99999; continue; }
+          let acc = cVal * 6, wAcc = 6;
+          if (tmp[(rr - 1) * stride + c] > -1000) { acc += tmp[(rr - 1) * stride + c] * 4; wAcc += 4; }
+          if (tmp[(rr + 1) * stride + c] > -1000) { acc += tmp[(rr + 1) * stride + c] * 4; wAcc += 4; }
+          if (tmp[(rr - 2) * stride + c] > -1000) { acc += tmp[(rr - 2) * stride + c]; wAcc += 1; }
+          if (tmp[(rr + 2) * stride + c] > -1000) { acc += tmp[(rr + 2) * stride + c]; wAcc += 1; }
+          const val = acc / wAcc;
+          smoothed[outRow + c] = val;
+          if (val < sMin) sMin = val;
+          if (val > sMax) sMax = val;
+        }
       }
     }
 
-    if (sMin === Infinity || sMax <= sMin) return { tracks: [], cols, rows, sMin: minH, sMax: maxH };
+    if (sMin === Infinity || sMax <= sMin) return { tracks: [], cols, rows, sMin: minH, sMax: maxH, stepMeters };
 
     const loopStep = useFormLines ? stepMeters * 0.5 : stepMeters;
     const safeMin = Math.max(1.5, sMin);
     const firstIso = Math.max(loopStep, Math.ceil(safeMin / loopStep) * loopStep);
-    if (firstIso > sMax) return { tracks: [], cols, rows, sMin, sMax };
+    if (firstIso > sMax) return { tracks: [], cols, rows, sMin, sMax, stepMeters };
 
     const kFirst = Math.round(firstIso / loopStep);
     const kLast = Math.floor(sMax / loopStep + 1e-9);
     const numBuckets = kLast - kFirst + 1;
-    if (numBuckets <= 0) return { tracks: [], cols, rows, sMin, sMax };
+    if (numBuckets <= 0) return { tracks: [], cols, rows, sMin, sMax, stepMeters };
 
     const buckets = new Array(numBuckets);
     for (let r = 0; r < rows; r++) {
@@ -860,9 +978,9 @@
         const bl = smoothed[(r + 1) * stride + c], br = smoothed[(r + 1) * stride + c + 1];
         if (tl < -1000 || tr < -1000 || bl < -1000 || br < -1000) continue;
         const lo = Math.min(tl, tr, bl, br), hi = Math.max(tl, tr, bl, br);
-        if (hi - lo < 0.05) continue;
-        let k0 = Math.max(kFirst, Math.floor(lo / loopStep) + 1);
-        let k1 = Math.min(kLast, Math.floor(hi / loopStep));
+        if (hi <= lo) continue;
+        const k0 = Math.max(kFirst, Math.floor(lo / loopStep - 1e-6) + 1);
+        const k1 = Math.min(kLast, Math.floor(hi / loopStep + 1e-6));
         for (let k = k0; k <= k1; k++) {
           const bi = k - kFirst;
           if (!buckets[bi]) buckets[bi] = [];
@@ -888,12 +1006,26 @@
         const tl = smoothed[r * stride + c], tr = smoothed[r * stride + c + 1];
         const bl = smoothed[(r + 1) * stride + c], br = smoothed[(r + 1) * stride + c + 1];
 
+        const cMin = Math.min(tl, tr, bl, br);
+        const cMax = Math.max(tl, tr, bl, br);
+        if (cMin <= 0.2 && (cMax - cMin) > 2.0 && iso <= cMin + (cMax - cMin) * 0.7) {
+          continue;
+        }
+
         let mask = 0;
         if (tl >= iso) mask |= 8;
         if (tr >= iso) mask |= 4;
         if (br >= iso) mask |= 2;
         if (bl >= iso) mask |= 1;
         if (mask === 0 || mask === 15) continue;
+
+        if (isHalfStep && isFineContours) {
+          const dzdx = ((tr + br) - (tl + bl)) * 0.5;
+          const dzdy = ((bl + br) - (tl + tr)) * 0.5;
+          const cellSlope = Math.hypot(dzdx, dzdy) / cellMeters;
+          const halfGapPx = (loopStep * pxPerCell) / Math.max(1e-4, cellSlope * cellMeters);
+          if (halfGapPx < 3.0) continue;
+        }
 
         const topX = c + (iso - tl) / (tr - tl || 1e-5);
         const botX = c + (iso - bl) / (br - bl || 1e-5);
@@ -920,11 +1052,31 @@
 
       if (!segs.length) continue;
       let polys = buildPolylinesFast(segs);
+
+      // Для 2-метровой модели убираем мелкие замкнутые «островки» шума
+      if (isFineContours && polys.length) {
+        const minLoopCells = isHalfStep ? 4.5 : 2.5;
+        polys = polys.filter(p => {
+          if (p.length < 2) return false;
+          const closed = Math.hypot(p[0][0] - p[p.length - 1][0], p[0][1] - p[p.length - 1][1]) < 0.75;
+          if (!closed) return true;
+          let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+          for (let i = 0; i < p.length; i++) {
+            if (p[i][0] < x0) x0 = p[i][0];
+            if (p[i][0] > x1) x1 = p[i][0];
+            if (p[i][1] < y0) y0 = p[i][1];
+            if (p[i][1] > y1) y1 = p[i][1];
+          }
+          if (x0 <= 0.5 || x1 >= cols - 0.5 || y0 <= 0.5 || y1 >= rows - 0.5) return true;
+          return ((x1 - x0) + (y1 - y0)) >= minLoopCells;
+        });
+        if (!polys.length) continue;
+      }
+
       if (smooth) {
         polys = polys.map(p => (p.length >= 3 ? chaikinSmooth(p, 1) : p));
       }
 
-      // Перевод в географические [lng, lat] и нормированные координаты [0..1]
       const geoPolys = polys.map(poly => poly.map(pt => {
         const u = clamp(pt[0] / cols, 0, 1);
         const v = clamp(pt[1] / rows, 0, 1);
@@ -1020,10 +1172,11 @@
       `<metadata><name>${esc(areaName || 'Contours')}</name></metadata>`
     ];
     for (const tr of contourRes.tracks) {
-      if (tr.isHalfStep) continue;
+      const trType = tr.isHalfStep ? 'form' : (tr.isMajor ? 'major' : 'contour');
+      const trName = tr.isHalfStep ? `${tr.elevation} м (½)` : `${tr.elevation} м`;
       for (const poly of tr.polylines) {
         if (poly.length < 2) continue;
-        parts.push(`<trk><name>${tr.elevation} м</name><type>${tr.isMajor ? 'major' : 'contour'}</type><trkseg>`);
+        parts.push(`<trk><name>${esc(trName)}</name><type>${trType}</type><trkseg>`);
         for (const p of poly) {
           parts.push(`<trkpt lat="${p.lat.toFixed(6)}" lon="${p.lng.toFixed(6)}"><ele>${tr.elevation}</ele></trkpt>`);
         }
@@ -1035,8 +1188,14 @@
   }
 
   function encodeContoursSvg(contourRes, outW, outH, demCfg) {
-    const strokeCol = (demCfg && demCfg.contourPalette === 'sepia') ? '#78350f' : ((demCfg && demCfg.contourColor) || '#47370a');
-    const baseW = (demCfg && demCfg.contourWidth) ? Math.min(4, Math.max(0.6, demCfg.contourWidth)) : 1.5;
+    const cfg = demCfg || {};
+    const strokeCol = cfg.contourPalette === 'sepia' ? '#78350f' : (cfg.contourColor || '#47370a');
+    const baseW = cfg.contourWidth ? Math.min(5, Math.max(0.5, cfg.contourWidth)) : 1.5;
+    const baseOp = clamp(cfg.contourOpacity ?? 0.85, 0.05, 1);
+    const showLabels = cfg.showLabels !== false;
+    const addUnit = !!cfg.contourLabelUnit;
+    const fontSize = clamp(Number(cfg.contourLabelSize) || 9.5, 7, 18);
+
     const pathsMajor = [];
     const pathsMinor = [];
     const pathsForm = [];
@@ -1049,9 +1208,13 @@
         if (tr.isHalfStep) pathsForm.push(d);
         else if (tr.isMajor) {
           pathsMajor.push(d);
-          if (poly.length >= 6) {
+          if (showLabels && poly.length >= 6) {
             const m = poly[poly.length >> 1];
-            labels.push({ x: (m.u * outW).toFixed(1), y: (m.v * outH).toFixed(1), txt: `${Math.round(tr.elevation)}` });
+            labels.push({
+              x: (m.u * outW).toFixed(1),
+              y: (m.v * outH).toFixed(1),
+              txt: `${Math.round(tr.elevation)}${addUnit ? ' м' : ''}`
+            });
           }
         } else pathsMinor.push(d);
       }
@@ -1060,12 +1223,12 @@
     const svg = [
       `<?xml version="1.0" encoding="UTF-8"?>`,
       `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${outW} ${outH}" width="${outW}" height="${outH}">`,
-      `<g fill="none" stroke="${esc(strokeCol)}" stroke-linecap="round" stroke-linejoin="round">`,
-      pathsForm.length ? `<path d="${pathsForm.join(' ')}" stroke-width="${(baseW * 0.65).toFixed(2)}" stroke-dasharray="4 4" opacity="0.55"/>` : '',
-      pathsMinor.length ? `<path d="${pathsMinor.join(' ')}" stroke-width="${baseW.toFixed(2)}" opacity="0.85"/>` : '',
+      `<g fill="none" stroke="${esc(strokeCol)}" stroke-linecap="round" stroke-linejoin="round" opacity="${baseOp.toFixed(2)}">`,
+      pathsForm.length ? `<path d="${pathsForm.join(' ')}" stroke-width="${(baseW * 0.75).toFixed(2)}" stroke-dasharray="4 4" opacity="0.55"/>` : '',
+      pathsMinor.length ? `<path d="${pathsMinor.join(' ')}" stroke-width="${baseW.toFixed(2)}" opacity="0.9"/>` : '',
       pathsMajor.length ? `<path d="${pathsMajor.join(' ')}" stroke-width="${(baseW * 1.6).toFixed(2)}"/>` : '',
       `</g>`,
-      labels.length ? `<g font-family="monospace" font-size="10" font-weight="bold" fill="${esc(strokeCol)}" text-anchor="middle">${labels.slice(0, 120).map(l => `<text x="${l.x}" y="${l.y}">${l.txt}</text>`).join('')}</g>` : '',
+      labels.length ? `<g font-family="monospace" font-size="${fontSize}" font-weight="bold" fill="${esc(strokeCol)}" text-anchor="middle">${labels.slice(0, 160).map(l => `<text x="${l.x}" y="${l.y}">${esc(l.txt)}</text>`).join('')}</g>` : '',
       `</svg>`
     ].filter(Boolean).join('\n');
 
@@ -1223,15 +1386,27 @@
     }
   }
 
-  function resolveContourStep(demCfg, z) {
-    if (demCfg.contourStep !== 'auto' && typeof demCfg.contourStep === 'number' && demCfg.contourStep > 0) {
-      return demCfg.contourStep;
-    }
+  function resolveContourStepByZoom(z) {
     if (z >= 16) return 5;
     if (z >= 14) return 10;
     if (z >= 12) return 25;
     if (z >= 10) return 50;
     return 100;
+  }
+
+  function resolveContourStep(demCfg, z, requestedStep = 'current') {
+    if (requestedStep === 'auto') {
+      return resolveContourStepByZoom(z);
+    }
+    if (requestedStep === 'current' || !requestedStep) {
+      if (demCfg && demCfg.contourStep !== 'auto' && typeof demCfg.contourStep === 'number' && demCfg.contourStep > 0) {
+        if (demCfg.contourStep <= 2 && z < 13) return z < 12 ? 10 : 5;
+        return demCfg.contourStep;
+      }
+      return resolveContourStepByZoom(z);
+    }
+    const num = Number(requestedStep);
+    return num > 0 ? num : resolveContourStepByZoom(z);
   }
 
   async function renderArtisticContoursLayer(outCtx, metrics, demCfg, signal, onStep, sharedStats) {
@@ -1744,22 +1919,33 @@ async function renderArtisticCanopyRasters(outCtx, metrics, signal, onStep) {
       onProgress && onProgress(Math.min(70, Math.round((done / total) * 70)), `Загрузка DEM для изолиний (${Math.min(done, total)}/${total})…`);
     };
 
-    const demGrid = await buildStitchedDemGrid(bounds, targetZ, signal, step, 2);
+    const demCfg = (WM.demRelief && WM.demRelief.getConfig) ? WM.demRelief.getConfig() : {};
+    const requestedStep = opts.contourStep || 'current';
+    const stepM = resolveContourStep(demCfg, targetZ, requestedStep);
+
+    const isCurrentMode = requestedStep === 'current';
+    const useFormLines = isCurrentMode
+      ? (!!demCfg.formLinesEnabled && (stepM > 2 || targetZ >= 14))
+      : (opts.formLines !== undefined ? !!opts.formLines : !!demCfg.formLinesEnabled);
+    const useSmooth = isCurrentMode
+      ? (demCfg.contourSmoothing !== 'none')
+      : (opts.contourSmooth !== undefined ? !!opts.contourSmooth : (demCfg.contourSmoothing !== 'none'));
+
+    // Больший паддинг для качественного сглаживания 2-метровых линий по краям области
+    const demGrid = await buildStitchedDemGrid(bounds, targetZ, signal, step, stepM <= 2 ? 12 : 4);
     if (signal && signal.aborted) return { aborted: true };
     if (demGrid.validCount < 8) {
       throw new Error('Недостаточно данных высот для построения изолиний');
     }
 
-    onProgress && onProgress(82, 'Построение бесшовных горизонталей…');
-    const demCfg = (WM.demRelief && WM.demRelief.getConfig) ? WM.demRelief.getConfig() : {};
-    const stepM = opts.contourStep && opts.contourStep !== 'auto'
-      ? Number(opts.contourStep)
-      : resolveContourStep(demCfg, targetZ);
+    onProgress && onProgress(82, `Построение горизонталей (${stepM} м${useFormLines ? ` + ½ ${stepM * 0.5} м` : ''})…`);
 
     const contourRes = computeSeamlessContours(demGrid, stepM, {
-      formLines: opts.formLines !== undefined ? !!opts.formLines : !!demCfg.formLinesEnabled,
-      smooth: true,
-      maxGridDim: 768
+      formLines: useFormLines,
+      formLinesSlopeMax: demCfg.formLinesSlopeMax ?? 0.035,
+      smooth: useSmooth,
+      maxGridDim: stepM <= 2 ? 896 : 768,
+      outW: metrics.outW
     });
     if (!contourRes.tracks.length) {
       throw new Error(`При шаге ${stepM} м в области нет перепадов высот для изолиний`);
@@ -1767,12 +1953,13 @@ async function renderArtisticCanopyRasters(outCtx, metrics, signal, onStep) {
 
     onProgress && onProgress(95, 'Формирование файла…');
     const fmt = opts.contourFormat || 'geojson';
+    const title = `Изолинии ${stepM}м${useFormLines ? ` (полушаг ${stepM * 0.5}м)` : ''}`;
     let blob, ext;
     if (fmt === 'kml') {
-      blob = encodeContoursKml(contourRes, `Изолинии ${stepM}м`, demCfg);
+      blob = encodeContoursKml(contourRes, title, demCfg);
       ext = 'kml';
     } else if (fmt === 'gpx') {
-      blob = encodeContoursGpx(contourRes, `Изолинии ${stepM}м`);
+      blob = encodeContoursGpx(contourRes, title);
       ext = 'gpx';
     } else if (fmt === 'svg') {
       blob = encodeContoursSvg(contourRes, metrics.outW, metrics.outH, demCfg);
@@ -1782,7 +1969,8 @@ async function renderArtisticCanopyRasters(outCtx, metrics, signal, onStep) {
       ext = 'geojson';
     }
 
-    const filename = `contours_${stepM}m_z${targetZ}_${makeStamp()}.${ext}`;
+    const halfTag = useFormLines ? `_h${stepM * 0.5}m` : '';
+    const filename = `contours_${stepM}m${halfTag}_z${targetZ}_${makeStamp()}.${ext}`;
     downloadBlob(blob, filename);
     return { filename, size: blob.size, levels: contourRes.tracks.length, stepM };
   }
@@ -2202,8 +2390,9 @@ async function renderArtisticCanopyRasters(outCtx, metrics, signal, onStep) {
     imageFormat: 'png',
     demFormat: 'geotiff',
     contourFormat: 'geojson',
-    contourStep: 'auto',
+    contourStep: 'current', // 'current' | 'auto' | '2' | '5' | '10' | '25' | '50' | '100'
     formLines: true,
+    contourSmooth: true,
     includeBase: true,
     includeHillshade: true,
     includeContours: true,
@@ -2225,7 +2414,10 @@ async function renderArtisticCanopyRasters(outCtx, metrics, signal, onStep) {
     uiOpts.includeContours = !!demCfg.contoursEnabled;
     uiOpts.includeCanopy = !!(canCfg.treesEnabled || canCfg.heightEnabled || canCfg.maskEnabled);
     uiOpts.includeOsm = !!vrCfg.enabled;
+
+    uiOpts.contourStep = 'current';
     uiOpts.formLines = demCfg.formLinesEnabled !== false;
+    uiOpts.contourSmooth = demCfg.contourSmoothing !== 'none';
   }
 
   function renderModal() {
@@ -2278,6 +2470,15 @@ async function renderArtisticCanopyRasters(outCtx, metrics, signal, onStep) {
           <div style="font-size:11.5px;color:var(--text-muted);">Собирает непрерывную матрицу высот из кэша или сети (до z17, максимум 2048 px по стороне).</div>
         </div>`;
     } else if (activeMode === 'contours') {
+      const demCfg = (WM.demRelief && WM.demRelief.getConfig) ? WM.demRelief.getConfig() : {};
+      const effStep = resolveContourStep(demCfg, targetZ, uiOpts.contourStep);
+      const isCurrent = uiOpts.contourStep === 'current';
+      const curFormOn = isCurrent ? (!!demCfg.formLinesEnabled && (effStep > 2 || targetZ >= 14)) : uiOpts.formLines;
+      const curSmoothOn = isCurrent ? (demCfg.contourSmoothing !== 'none') : uiOpts.contourSmooth;
+      const mapStepLabel = demCfg.contourStep === 'auto'
+        ? `авто → ${effStep} м`
+        : `${demCfg.contourStep || 50} м${(demCfg.contourStep <= 2 && targetZ < 13) ? ` → ${effStep} м на z${targetZ}` : ''}`;
+
       modeBody = `
         <div class="ea-card">
           <div class="ea-field">
@@ -2286,19 +2487,35 @@ async function renderArtisticCanopyRasters(outCtx, metrics, signal, onStep) {
               <option value="geojson" ${uiOpts.contourFormat === 'geojson' ? 'selected' : ''}>GeoJSON (.geojson) — векторы с высотами для ГИС</option>
               <option value="kml" ${uiOpts.contourFormat === 'kml' ? 'selected' : ''}>KML (.kml) — для SAS.Планета и Google Earth</option>
               <option value="gpx" ${uiOpts.contourFormat === 'gpx' ? 'selected' : ''}>GPX (.gpx) — треки для навигаторов и OsmAnd</option>
-              <option value="svg" ${uiOpts.contourFormat === 'svg' ? 'selected' : ''}>SVG (.svg) — чистая векторная графика для печати</option>
+              <option value="svg" ${uiOpts.contourFormat === 'svg' ? 'selected' : ''}>SVG (.svg) — векторная графика по стилю карты</option>
             </select>
           </div>
           <div class="ea-field">
             <label>Шаг горизонталей</label>
             <select id="ea-ct-step" ${isExporting ? 'disabled' : ''}>
-              <option value="auto" ${uiOpts.contourStep === 'auto' ? 'selected' : ''}>Авто (по масштабу)</option>
+              <option value="current" ${uiOpts.contourStep === 'current' ? 'selected' : ''}>⭐ Как на карте сейчас (${esc(mapStepLabel)})</option>
+              <option value="auto" ${uiOpts.contourStep === 'auto' ? 'selected' : ''}>Авто (по масштабу экспорта: ${resolveContourStepByZoom(targetZ)} м)</option>
+              <option value="2" ${String(uiOpts.contourStep) === '2' ? 'selected' : ''}>2 метра (условная модель, полушаг 1 м)</option>
               <option value="5" ${String(uiOpts.contourStep) === '5' ? 'selected' : ''}>5 метров</option>
               <option value="10" ${String(uiOpts.contourStep) === '10' ? 'selected' : ''}>10 метров</option>
               <option value="25" ${String(uiOpts.contourStep) === '25' ? 'selected' : ''}>25 метров</option>
               <option value="50" ${String(uiOpts.contourStep) === '50' ? 'selected' : ''}>50 метров</option>
               <option value="100" ${String(uiOpts.contourStep) === '100' ? 'selected' : ''}>100 метров</option>
             </select>
+          </div>
+          <div class="ea-layer-tags" style="margin-top:8px;">
+            <label class="ea-tag ${curFormOn ? 'on' : ''}" style="cursor:pointer;">
+              <input type="checkbox" id="ea-ct-formlines" ${curFormOn ? 'checked' : ''} ${isExporting || isCurrent ? 'disabled' : ''} style="margin-right:4px;">
+              Полугоризонтали ½ шага (${effStep * 0.5} м)
+            </label>
+            <label class="ea-tag ${curSmoothOn ? 'on' : ''}" style="cursor:pointer;">
+              <input type="checkbox" id="ea-ct-smooth" ${curSmoothOn ? 'checked' : ''} ${isExporting || isCurrent ? 'disabled' : ''} style="margin-right:4px;">
+              Сглаживание Чайкина
+            </label>
+          </div>
+          ${effStep <= 2 && targetZ < 13 ? `<div class="ea-warn">ℹ️ Для 2-метровых условных линий рекомендуется масштаб z13+ (выберите +1/+2 выше).</div>` : ''}
+          <div style="font-size:11px;color:var(--text-muted);margin-top:6px;">
+            Итог: шаг <b>${effStep} м</b>${curFormOn ? ` + полугоризонтали <b>${effStep * 0.5} м</b>` : ''}, основные кратные ×5 (<b>${effStep * 5} м</b>).
           </div>
         </div>`;
     } else {
@@ -2380,8 +2597,18 @@ async function renderArtisticCanopyRasters(outCtx, metrics, signal, onStep) {
     body.querySelector('#ea-img-fmt')?.addEventListener('change', e => { uiOpts.imageFormat = e.target.value; });
     body.querySelector('#ea-dem-fmt')?.addEventListener('change', e => { uiOpts.demFormat = e.target.value; });
     body.querySelector('#ea-ct-fmt')?.addEventListener('change', e => { uiOpts.contourFormat = e.target.value; });
-    body.querySelector('#ea-ct-step')?.addEventListener('change', e => { uiOpts.contourStep = e.target.value; });
-
+    body.querySelector('#ea-ct-step')?.addEventListener('change', e => {
+      uiOpts.contourStep = e.target.value;
+      renderModal();
+    });
+    body.querySelector('#ea-ct-formlines')?.addEventListener('change', e => {
+      uiOpts.formLines = e.target.checked;
+      renderModal();
+    });
+    body.querySelector('#ea-ct-smooth')?.addEventListener('change', e => {
+      uiOpts.contourSmooth = e.target.checked;
+      renderModal();
+    });
     const bindArtChk = (id, key) => {
       body.querySelector('#' + id)?.addEventListener('change', e => {
         uiOpts[key] = e.target.checked;
@@ -2420,7 +2647,12 @@ async function renderArtisticCanopyRasters(outCtx, metrics, signal, onStep) {
         } else if (activeMode === 'dem') {
           res = await exportDem(bounds, targetZ, { demFormat: uiOpts.demFormat }, exportCtl.signal, updateProg);
         } else if (activeMode === 'contours') {
-          res = await exportContours(bounds, targetZ, { contourFormat: uiOpts.contourFormat, contourStep: uiOpts.contourStep, formLines: uiOpts.formLines }, exportCtl.signal, updateProg);
+          res = await exportContours(bounds, targetZ, {
+            contourFormat: uiOpts.contourFormat,
+            contourStep: uiOpts.contourStep,
+            formLines: uiOpts.formLines,
+            contourSmooth: uiOpts.contourSmooth
+          }, exportCtl.signal, updateProg);
         } else {
           res = await exportArtisticMap(bounds, targetZ, {
             baseMapId: uiOpts.mapId,
