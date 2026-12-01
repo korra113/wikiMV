@@ -5718,6 +5718,7 @@
               <label for="dem-hud-step-select">Шаг высот:</label>
               <select id="dem-hud-step-select" class="styled-select">
                 <option value="auto" selected>⚡ Авто</option>
+                <option value="2">2 м (усл.)</option>
                 <option value="5">5 м</option>
                 <option value="10">10 м</option>
                 <option value="20">20 м</option>
@@ -5725,14 +5726,27 @@
                 <option value="100">100 м</option>
               </select>
             </div>
-            <div class="dem-hud-row" style="margin: 0;">
+            <div class="form-group" style="margin: 0;">
               <label for="dem-hud-width-slider"><span>Перо:</span><b id="dem-hud-width-val">1.5 px</b></label>
               <input type="range" id="dem-hud-width-slider" min="0.5" max="5.0" step="0.1" value="1.5" class="styled-range">
             </div>
-            <div class="dem-hud-row" style="margin: 0;">
+            <div class="form-group" style="margin: 0;">
               <label for="dem-hud-ct-opacity"><span>Яркость:</span><b id="dem-hud-ct-opacity-val">85%</b></label>
               <input type="range" id="dem-hud-ct-opacity" min="20" max="100" step="5" value="85" class="styled-range">
             </div>
+          </div>
+
+          <label class="toggle-item" style="margin: 4px 0 2px;">
+            <div>
+              <span style="font-size: 11px; font-weight: 700;">Полугоризонтали (½ шага)</span>
+              <small class="hint-text">Пунктирные линии на пологих склонах (1 м при шаге 2 м)</small>
+            </div>
+            <input type="checkbox" id="dem-hud-toggle-formlines" checked>
+            <span class="toggle-switch"></span>
+          </label>
+
+          <div id="dem-hud-step2-note" class="hint-text" style="margin: 2px 0 4px; padding: 5px 8px; border-radius: 6px; background: var(--bg-secondary); border: 1px dashed var(--border); line-height: 1.35;" hidden>
+            ℹ️ <b>Условная модель (2 м / 1 м):</b> поверхность DEM дополнительно сглаживается для устранения ступенек 30-м сетки. Шаг 2 м работает с зума 13+, полушаг 1 м — с 14+.
           </div>
 
           <div class="dem-hud-grid-2">
