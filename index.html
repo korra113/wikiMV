@@ -994,6 +994,15 @@
                     📋 Список наложений
                   </button>
                 </div>
+
+                <hr class="style-divider" style="margin: 10px 0;">
+
+                <p class="mode-desc" style="margin-bottom: 8px;">
+                  Векторные треки, контуры и точки из других программ (<b>KML, KMZ, OziExplorer PLT, GPX, GeoJSON</b>).
+                </p>
+                <button type="button" class="btn btn-secondary" id="btn-settings-vector-overlays" style="width: 100%; font-size: 12px; padding: 7px 10px;">
+                  📂 Векторные слои (KML / KMZ / PLT)
+                </button>
               </div>
             </details>
 
@@ -2671,6 +2680,11 @@
                     <span class="toggle-switch"></span>
                   </label>
                   <label class="toggle-item">
+                    <span>📂 Векторные слои (KML / KMZ / PLT)</span>
+                    <input type="checkbox" id="toggle-qm-item-vectoroverlays" checked>
+                    <span class="toggle-switch"></span>
+                  </label>
+                  <label class="toggle-item">
                     <span>📍 Поставить метку</span>
                     <input type="checkbox" id="toggle-qm-item-marker" checked>
                     <span class="toggle-switch"></span>
@@ -3280,7 +3294,7 @@
             </small>
           </div>
         </details>
-        
+
              <!-- 6. РАЗДЕЛ: ПОДДЕРЖАТЬ ПРОЕКТ -->
         <details class="spoiler">
           <summary class="spoiler-title">
@@ -10119,6 +10133,7 @@
   <script src="js/ui.js"></script>
   <script src="js/markers.js"></script> 
   <script src="js/imageOverlay.js"></script>
+  <script src="js/vectorOverlays.js"></script>
   <script src="js/sharedMarkers.js"></script>
   <script src="js/geocaching.js"></script>
   <script src="js/suncalc.js"></script>
