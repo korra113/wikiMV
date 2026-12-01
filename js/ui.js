@@ -331,6 +331,11 @@
       return true;
     }
 
+    if (WM.vectorOverlays && WM.vectorOverlays.isOpen && WM.vectorOverlays.isOpen()) {
+      WM.vectorOverlays.close(false);
+      return true;
+    }
+
     // Если открыт режим правки наложения (рамка, ручки сдвига) — закрываем его
     if (WM.imageOverlay && WM.imageOverlay.isEditing()) {
       WM.imageOverlay.closeEditing();
@@ -416,6 +421,10 @@
     }
     if (WM.polygons && WM.polygons.isCardOpen && WM.polygons.isCardOpen()) {
       WM.polygons.closeCard();
+      return true;
+    }
+    if (WM.vectorOverlays && WM.vectorOverlays.isCardOpen && WM.vectorOverlays.isCardOpen()) {
+      WM.vectorOverlays.closeCard(false);
       return true;
     }
     if (WM.mapCircles && WM.mapCircles.isToolOpen && WM.mapCircles.isToolOpen()) {
@@ -609,7 +618,7 @@
     // 4. Команда, треки и GPS
     'squad', 'trackRecord', 'gpsDist',
     // 5. Карты, метки и разметка
-    'customOverlay', 'marker', 'mapCircles', 'polygons', 'measure', 'quickMeasure', 'shadowHeight', 'rangering',
+    'customOverlay', 'vectorOverlays', 'marker', 'mapCircles', 'polygons', 'measure', 'quickMeasure', 'shadowHeight', 'rangering',
     // 6. Офлайн, данные и спецрежимы
     'offlineArea', 'exportArea', 'objects', 'coords', 'cacheCleaner',
     'manualPdr', 'pdrQuick', 'compassAdjust', 'nightVision'
@@ -633,6 +642,7 @@
     trackRecord: 'toggle-qm-item-trackrecord',
     gpsDist: 'toggle-qm-item-gps-dist',
     customOverlay: 'toggle-qm-item-customoverlay',
+    vectorOverlays: 'toggle-qm-item-vectoroverlays',
     marker: 'toggle-qm-item-marker',
     mapCircles: 'toggle-qm-item-mapcircles',
     polygons: 'toggle-qm-item-polygons',
@@ -695,6 +705,7 @@
       gpsDist: true,
 
       customOverlay: true,
+      vectorOverlays: true,
       marker: true,
       mapCircles: true,
       polygons: true,
@@ -838,6 +849,28 @@
           if (WM.imageOverlay) {
             if (WM.imageOverlay.count() === 0) WM.imageOverlay.openAddDialog();
             else WM.imageOverlay.openManager();
+          }
+        }
+      },
+      {
+        id: 'vectorOverlays',
+        icon: '📂',
+        title: 'Векторные слои',
+        sub: (() => {
+          if (!WM.vectorOverlays) return 'KML / KMZ / PLT / GPX';
+          const list = WM.vectorOverlays.getFiles ? WM.vectorOverlays.getFiles() : [];
+          if (!list.length) return 'KML / KMZ / PLT / GPX';
+          const visCnt = list.filter(f => f.visible).length;
+          const isOn = WM.vectorOverlays.isEnabled ? WM.vectorOverlays.isEnabled() : true;
+          return isOn ? `Файлов: ${visCnt}/${list.length}` : `Скрыто (${list.length})`;
+        })(),
+        detail: 'Загрузка и отображение векторных треков, контуров и точек из KML, KMZ, OziExplorer PLT, GPX и GeoJSON поверх карты.',
+        action: () => {
+          closeQuickMenu(false);
+          if (WM.vectorOverlays && WM.vectorOverlays.open) {
+            WM.vectorOverlays.open();
+          } else {
+            showToast('⚠️ Модуль векторных слоёв не загружен');
           }
         }
       },
@@ -12468,6 +12501,14 @@ function getExtraWeatherForDate(targetDate, isToday, refLat, refLng) {
       $('btn-settings-list-overlay')?.addEventListener('click', () => {
         $('modal')?.classList.remove('open');
         WM.imageOverlay.openManager();
+      });
+
+      $('btn-settings-vector-overlays')?.addEventListener('click', () => {
+        $('modal')?.classList.remove('open');
+        clearHistoryState('modal');
+        if (WM.vectorOverlays && WM.vectorOverlays.open) {
+          WM.vectorOverlays.open();
+        }
       });
 
 
