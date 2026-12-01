@@ -378,6 +378,19 @@
         return;
       }
     }
+    // 5.2. Взаимодействие с карточкой векторных наложений (KML / KMZ / PLT)
+    if (WM.vectorOverlays) {
+      if (WM.vectorOverlays.wasJustHandled && WM.vectorOverlays.wasJustHandled()) {
+        return;
+      }
+      if (WM.vectorOverlays.hasHitAt && WM.vectorOverlays.hasHitAt(clickedLatLng)) {
+        return;
+      }
+      if (WM.vectorOverlays.isCardOpen && WM.vectorOverlays.isCardOpen()) {
+        WM.vectorOverlays.closeCard(true);
+        return;
+      }
+    }
 
     // 6. Обычный выбор объектов в режиме перекрестия
     if (mode === 'cross') {
