@@ -409,6 +409,23 @@ jobs:
                               openAppSettingsInternal();
                           }
 
+                          // --- ОТКРЫТИЕ ВНЕШНИХ ССЫЛОК И ЗАГРУЗОК В СИСТЕМНОМ БРАУЗЕРЕ ---
+                          @JavascriptInterface
+                          public void openExternalUrl(String url) {
+                              if (url == null) return;
+                              final String trimmed = url.trim();
+                              if (!trimmed.startsWith("http://") && !trimmed.startsWith("https://") && !trimmed.startsWith("geo:")) {
+                                  return;
+                              }
+                              runOnUiThread(() -> {
+                                  try {
+                                      Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed));
+                                      intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                      startActivity(intent);
+                                  } catch (Exception ignored) {}
+                              });
+                          }
+
                           // --- РАЗРЕШЕНИЕ НА ШАГОМЕР (ACTIVITY_RECOGNITION) ---
                           @JavascriptInterface
                           public boolean hasActivityRecognitionPermission() {
