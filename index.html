@@ -331,7 +331,10 @@
         <button class="modal-close-x" id="search-x">✕</button>
       </div>
       <div class="search-input-wrap">
-        <input type="text" id="search-input" class="styled-input" placeholder="Название, адрес или ID Wikimapia…" autocomplete="off">
+        <input type="search" id="search-input" name="wm-q" class="styled-input"
+           placeholder="Название места или ID Wikimapia…"
+           autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
+           enterkeyhint="search" aria-label="Поиск">
         <button id="search-clear-btn" class="search-clear-btn" hidden>✕</button>
       </div>
       <div class="search-tabs">
@@ -897,6 +900,17 @@
                 <span class="chevron">▼</span>
               </summary>
               <div class="spoiler-body">
+                <div class="ctm-settings-banner">
+                  <div class="ctm-settings-banner-info">
+                    <span class="ctm-settings-banner-title">🌐 Свои карты по ссылке (<span id="custom-tile-maps-count">0</span>)</span>
+                    <small class="hint-text" style="margin: 1px 0 0;">Умный разбор ссылки на 1 тайл (XYZ, TMS, Quadkey, Яндекс)</small>
+                  </div>
+                  <div class="ctm-settings-banner-actions">
+                    <button type="button" id="btn-settings-add-custom-tile" class="btn btn-primary" style="font-size: 11.5px; padding: 6px 10px;">➕ По ссылке</button>
+                    <button type="button" id="btn-settings-list-custom-tiles" class="btn btn-secondary" style="font-size: 11.5px; padding: 6px 10px;">📋 Список</button>
+                  </div>
+                </div>
+
                 <div class="map-select-header">
                   <button type="button" id="btn-check-maps-status" class="map-check-btn">
                     🔍 Проверить доступность
@@ -1002,6 +1016,9 @@
                 </p>
                 <button type="button" class="btn btn-secondary" id="btn-settings-vector-overlays" style="width: 100%; font-size: 12px; padding: 7px 10px;">
                   📂 Векторные слои (KML / KMZ / PLT)
+                </button>
+                <button type="button" class="btn btn-secondary" id="btn-settings-open-custom-tiles-from-overlays" style="width: 100%; font-size: 12px; padding: 7px 10px; margin-top: 6px;">
+                  🌐 Свои карты по ссылке на тайл (URL)
                 </button>
               </div>
             </details>
@@ -1188,6 +1205,45 @@
                     </button>
                   </div>
                 </details>
+              </div>
+            </details>
+
+
+            <!-- РАЗДЕЛ: КАДАСТРОВАЯ КАРТА НСПД (СКРЫТ ПО УМОЛЧАНИЮ) -->
+            <details class="spoiler sub-spoiler" id="spoiler-cadastre-settings">
+              <summary class="spoiler-title sub-spoiler-title">
+                <span>🏛️ Кадастровая карта (НСПД / Росреестр)</span>
+                <span class="chevron">▼</span>
+              </summary>
+              <div class="spoiler-body">
+                <div class="guide-tip-box" style="margin-top: 0; margin-bottom: 10px;">
+                  <div class="guide-tip-title">ℹ️ Узкоспециализированный модуль</div>
+                  <p style="margin: 0; font-size: 11.5px; line-height: 1.4;">
+                    Земельные участки, здания, ЗОУИТ, кадастровое деление, поиск по кадастровому номеру и сведения из базы НСПД. По умолчанию скрыт, чтобы не перегружать карту.
+                  </p>
+                </div>
+
+                <label class="toggle-item" style="margin-bottom: 8px;">
+                  <div>
+                    <span style="font-weight: 700; display: block;">Показывать раздел «🏛️ Кадастр (НСПД)» в меню слоёв</span>
+                    <small class="hint-text">Включает модуль и добавляет спойлер со слоями в правое меню карт</small>
+                  </div>
+                  <input type="checkbox" id="toggle-cadastre-enabled">
+                  <span class="toggle-switch"></span>
+                </label>
+
+                <label class="toggle-item" id="wrap-cadastre-map-btn" style="margin-bottom: 10px;" hidden>
+                  <div>
+                    <span style="font-weight: 600; display: block;">Отдельная кнопка «🏛️» на карте</span>
+                    <small class="hint-text">Кнопка быстрого вызова панели кадастра в левом верхнем углу</small>
+                  </div>
+                  <input type="checkbox" id="toggle-cadastre-map-btn">
+                  <span class="toggle-switch"></span>
+                </label>
+
+                <button type="button" id="btn-settings-open-cadastre" class="btn btn-primary" style="width: 100%; font-size: 12px; padding: 8px 10px;">
+                  🏛️ Открыть слои, поиск и настройки НСПД
+                </button>
               </div>
             </details>
             
@@ -2604,6 +2660,11 @@
                     <span class="toggle-switch"></span>
                   </label>
                   <label class="toggle-item">
+                    <span>☀️ Открытость неба (SVF)</span>
+                    <input type="checkbox" id="toggle-qm-item-svf">
+                    <span class="toggle-switch"></span>
+                  </label>
+                  <label class="toggle-item">
                     <span>🏞️ Слои анализа (склоны, лагерь, паводки)</span>
                     <input type="checkbox" id="toggle-qm-item-terrainoverlays">
                     <span class="toggle-switch"></span>
@@ -2768,7 +2829,13 @@
                     <input type="checkbox" id="toggle-qm-item-night-vision">
                     <span class="toggle-switch"></span>
                   </label>
-                </div>              </div>
+                  <label class="toggle-item">
+                    <span>🏛️ Кадастр (НСПД / Росреестр)</span>
+                    <input type="checkbox" id="toggle-qm-item-cadastre">
+                    <span class="toggle-switch"></span>
+                  </label>
+                </div>              
+              </div>
             </details>
 
             <!-- Информационные оверлеи: Панель инфо и круг дальности -->
@@ -3288,6 +3355,14 @@
                  style="text-align: center; text-decoration: none; display: flex; align-items: center; justify-content: center; gap: 6px;">
                 💬 Тема приложения на 4PDA ↗
               </a>
+
+              <a href="https://t.me/wikiMV" 
+                 class="btn btn-secondary btn-external-dl" 
+                 target="_blank" 
+                 rel="noopener noreferrer" 
+                 style="text-align: center; text-decoration: none; display: flex; align-items: center; justify-content: center; gap: 6px;">
+                ✈️ Чат в Telegram ↗
+              </a>
             </div>
             <small class="hint-text" style="margin-top: 6px; display: block;">
               Кнопка <b>«Установить на телефон»</b> добавляет приложение на домашний экран прямо из браузера — оно будет работать в полноэкранном режиме и без интернета.
@@ -3325,7 +3400,10 @@
           </div>
         </details>
       </div>
-      <div class="modal-actions" style="justify-content: flex-end; align-items: center;">
+      <div class="modal-actions" style="justify-content: space-between; align-items: center;">
+        <span style="display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: var(--bg-secondary); border: 1px solid var(--border); color: var(--text-muted); font-size: 11.5px; font-weight: 600; white-space: nowrap;">
+          Версия 1.35
+        </span>
         <div style="display: flex; gap: 8px;">
           <button id="modal-cancel" class="btn btn-secondary">Закрыть</button>
           <button id="modal-save" class="btn btn-primary">Сохранить</button>
@@ -4181,6 +4259,190 @@
     <div class="modal-actions" style="justify-content: space-between;">
       <button id="btn-open-add-overlay-modal" class="btn btn-primary">➕ Добавить карту</button>
       <button onclick="document.getElementById('modal-overlays-list').classList.remove('open')" class="btn btn-secondary">Закрыть</button>
+    </div>
+  </div>
+</div>
+
+<!-- МОДАЛЬНОЕ ОКНО: СПИСОК ПОЛЬЗОВАТЕЛЬСКИХ ТАЙЛОВЫХ КАРТ (ПО ССЫЛКЕ) -->
+<div id="modal-custom-tile-maps" class="modal-overlay">
+  <div class="modal-box modal-box-large">
+    <div class="modal-header">
+      <h3>🌐 Свои карты по ссылке (<span id="ctm-manager-count">0</span>)</h3>
+      <button type="button" class="modal-close-x" id="ctm-manager-x">✕</button>
+    </div>
+
+    <div class="objects-search-row" style="margin-bottom: 8px;">
+      <div class="search-input-wrap" style="flex: 1; margin-bottom: 0;">
+        <input type="text" id="ctm-manager-search" class="styled-input" placeholder="Поиск по названию или URL…" autocomplete="off">
+        <button type="button" id="ctm-manager-search-clear" class="search-clear-btn" hidden>✕</button>
+      </div>
+      <button type="button" id="ctm-btn-check-all" class="btn btn-secondary" style="font-size: 11.5px; padding: 6px 10px;" title="Проверить доступность всех добавленных карт">🔍 Тест</button>
+      <button type="button" id="ctm-btn-open-add" class="btn btn-primary" style="font-size: 11.5px; padding: 6px 10px;">➕ Добавить</button>
+    </div>
+
+    <div class="modal-content-scroll" style="max-height: 50vh;">
+      <div id="ctm-manager-list" class="ctm-manager-list"></div>
+    </div>
+
+    <div class="modal-actions" style="margin-top: 10px; justify-content: space-between;">
+      <div style="display: flex; gap: 6px;">
+        <button type="button" id="ctm-btn-export-json" class="btn btn-secondary" style="font-size: 11.5px; padding: 6px 10px;">💾 Экспорт</button>
+        <button type="button" id="ctm-btn-import-json" class="btn btn-secondary" style="font-size: 11.5px; padding: 6px 10px;">📂 Импорт</button>
+        <input type="file" id="ctm-import-json-input" accept=".json,application/json" style="display: none;">
+      </div>
+      <button type="button" id="ctm-manager-close" class="btn btn-primary">Закрыть</button>
+    </div>
+  </div>
+</div>
+
+<!-- МОДАЛЬНОЕ ОКНО: ДОБАВЛЕНИЕ / УМНЫЙ РАЗБОР / НАСТРОЙКА КАРТЫ ПО ССЫЛКЕ -->
+<div id="modal-custom-tile-editor" class="modal-overlay">
+  <div class="modal-box modal-box-large">
+    <div class="modal-header">
+      <h3 id="ctm-editor-title">➕ Добавить карту по ссылке</h3>
+      <button type="button" class="modal-close-x" id="ctm-editor-x">✕</button>
+    </div>
+
+    <div class="modal-content-scroll" style="max-height: 66vh; padding-right: 4px;">
+      <!-- 1. Поле вставки ссылки на 1 тайл -->
+      <div class="form-group" style="margin-bottom: 8px;">
+        <label for="ctm-inp-raw" style="font-weight: 700;">1. Вставьте ссылку на любой 1 тайл (или шаблон):</label>
+        <div class="ctm-url-input-row">
+          <input type="text" id="ctm-inp-raw" class="styled-input" placeholder="https://tile.example.com/14/9904/5120.png" autocomplete="off" spellcheck="false">
+          <button type="button" id="ctm-btn-paste-url" class="btn btn-secondary" style="font-size: 11.5px; padding: 6px 9px;" title="Вставить из буфера">📋</button>
+          <button type="button" id="ctm-btn-clear-raw" class="btn btn-secondary" style="font-size: 11.5px; padding: 6px 9px;" title="Очистить">✕</button>
+        </div>
+        <small class="hint-text">Приложение само определит координаты Z/X/Y, Quadkey, субдомены и тип проекции.</small>
+      </div>
+
+      <div id="ctm-parse-error" class="hint-text-warn" style="margin-bottom: 8px;" hidden></div>
+
+      <!-- 2. Гипотезы разбора -->
+      <div id="ctm-hypotheses-wrap" style="margin-bottom: 10px;" hidden>
+        <div style="font-size: 12px; font-weight: 700; color: var(--text-muted); margin-bottom: 4px;">
+          💡 Варианты распознавания (выберите подходящий по превью ниже):
+        </div>
+        <div id="ctm-hypotheses-list" class="ctm-hypotheses-list"></div>
+      </div>
+
+      <!-- 3. Живое превью мозаики 3x3 -->
+      <div class="ctm-preview-box">
+        <div class="ctm-preview-head">
+          <span class="ctm-preview-title">🧩 Живое превью (3×3 тайла)</span>
+          <div class="ctm-preview-src-btns">
+            <button type="button" id="ctm-btn-prev-sample" class="ctm-mini-btn">🎯 Из ссылки</button>
+            <button type="button" id="ctm-btn-prev-center" class="ctm-mini-btn active">🗺️ Центр карты</button>
+            <button type="button" id="ctm-btn-prev-reload" class="ctm-mini-btn" title="Перезагрузить превью">🔄</button>
+          </div>
+        </div>
+        <div class="ctm-mosaic-wrap">
+          <div id="ctm-preview-grid" class="ctm-mosaic-grid"></div>
+        </div>
+        <div id="ctm-preview-status" class="ctm-preview-status">Введите ссылку или шаблон URL для предпросмотра.</div>
+        <div id="ctm-subdomains-warn" class="ctm-sub-warn" hidden>
+          <span>⚠️ Часть субдоменов не отвечает. Попробовать без <code>{s}</code>?</span>
+          <button type="button" id="ctm-btn-drop-subdomains" class="btn btn-secondary" style="font-size: 10.5px; padding: 3px 8px;">Убрать {s}</button>
+        </div>
+      </div>
+
+      <!-- 4. Редактируемые параметры карты -->
+      <div class="form-group" style="margin-top: 10px; margin-bottom: 8px;">
+        <label for="ctm-inp-name">Название карты:</label>
+        <input type="text" id="ctm-inp-name" class="styled-input" maxlength="60" placeholder="Например: Моя топокарта">
+      </div>
+
+      <div class="form-group" style="margin-bottom: 8px;">
+        <label for="ctm-inp-template">Шаблон URL (можно подправить вручную):</label>
+        <input type="text" id="ctm-inp-template" class="styled-input" style="font-family: ui-monospace, monospace; font-size: 12px;" placeholder="https://{s}.tile.example.com/{z}/{x}/{y}.png" spellcheck="false">
+        <div class="ctm-token-chips" id="ctm-token-chips">
+          <button type="button" class="ctm-token-chip" data-tok="{z}">{z}</button>
+          <button type="button" class="ctm-token-chip" data-tok="{x}">{x}</button>
+          <button type="button" class="ctm-token-chip" data-tok="{y}">{y}</button>
+          <button type="button" class="ctm-token-chip" data-tok="{-y}">{-y} (TMS)</button>
+          <button type="button" class="ctm-token-chip" data-tok="{s}">{s}</button>
+          <button type="button" class="ctm-token-chip" data-tok="{q}">{q}</button>
+        </div>
+      </div>
+
+      <div class="ctm-grid-2" style="margin-bottom: 8px;">
+        <div class="form-group" style="margin: 0;">
+          <label for="ctm-sel-projection">Проекция / Ось Y:</label>
+          <select id="ctm-sel-projection" class="styled-select">
+            <option value="xyz">Обычная (XYZ / EPSG:3857)</option>
+            <option value="tms">TMS (перевёрнутый Y {-y})</option>
+            <option value="yandex">Яндекс (EPSG:3395)</option>
+            <option value="quadkey">Bing Quadkey ({q})</option>
+          </select>
+        </div>
+        <div class="form-group" style="margin: 0;">
+          <label for="ctm-inp-subdomains">Субдомены ({s}):</label>
+          <input type="text" id="ctm-inp-subdomains" class="styled-input" placeholder="a,b,c или 0,1,2,3" spellcheck="false">
+        </div>
+      </div>
+
+      <div class="ctm-grid-2" style="margin-bottom: 8px; align-items: end;">
+        <div class="form-group" style="margin: 0;">
+          <label for="ctm-sel-kind">Куда добавить:</label>
+          <select id="ctm-sel-kind" class="styled-select">
+            <option value="base">🗺️ Базовая карта (подложка)</option>
+            <option value="overlay">🧩 Слой поверх карты (наложение)</option>
+          </select>
+        </div>
+        <div id="ctm-opacity-wrap" class="style-row" style="margin: 0;" hidden>
+          <label for="ctm-inp-opacity" style="font-size: 11.5px; margin-bottom: 2px;">Прозрачность: <b id="ctm-inp-opacity-val">85%</b></label>
+          <input type="range" id="ctm-inp-opacity" min="10" max="100" step="5" value="85" class="styled-range">
+        </div>
+      </div>
+
+      <!-- Дополнительно -->
+      <details class="spoiler sub-spoiler" style="margin-top: 6px;">
+        <summary class="spoiler-title sub-spoiler-title">
+          <span>⚙️ Дополнительно (зумы, размер тайла, подпись)</span>
+          <span class="chevron">▼</span>
+        </summary>
+        <div class="spoiler-body">
+          <div class="ctm-grid-3" style="margin-bottom: 8px;">
+            <div class="form-group" style="margin: 0;">
+              <label for="ctm-inp-min-zoom">Мин. зум:</label>
+              <input type="number" id="ctm-inp-min-zoom" class="styled-input" min="0" max="18" value="0">
+            </div>
+            <div class="form-group" style="margin: 0;">
+              <label for="ctm-inp-max-native-zoom">Родной макс.:</label>
+              <input type="number" id="ctm-inp-max-native-zoom" class="styled-input" min="1" max="22" value="18">
+            </div>
+            <div class="form-group" style="margin: 0;">
+              <label for="ctm-inp-max-zoom">Зум карты:</label>
+              <input type="number" id="ctm-inp-max-zoom" class="styled-input" min="10" max="22" value="20">
+            </div>
+          </div>
+
+          <div class="ctm-grid-2">
+            <div class="form-group" style="margin: 0;">
+              <label for="ctm-sel-tilesize">Размер тайла:</label>
+              <select id="ctm-sel-tilesize" class="styled-select">
+                <option value="256">256×256 px (стандарт)</option>
+                <option value="512_retina">512×512 px (@2x Retina)</option>
+                <option value="512_mapbox">512×512 px (Mapbox, offset -1)</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin: 0;">
+              <label for="ctm-inp-attr">Авторство (опционально):</label>
+              <input type="text" id="ctm-inp-attr" class="styled-input" placeholder="© Название">
+            </div>
+          </div>
+        </div>
+      </details>
+
+      <label class="toggle-item" style="margin-top: 8px;">
+        <span style="font-weight: 600;">Сразу включить карту после сохранения</span>
+        <input type="checkbox" id="ctm-chk-activate" checked>
+        <span class="toggle-switch"></span>
+      </label>
+    </div>
+
+    <div class="modal-actions" style="margin-top: 10px; justify-content: flex-end; gap: 8px;">
+      <button type="button" id="ctm-btn-cancel" class="btn btn-secondary">Отмена</button>
+      <button type="button" id="ctm-btn-save" class="btn btn-primary">Добавить карту</button>
     </div>
   </div>
 </div>
@@ -7342,8 +7604,40 @@
               </div>
             </details>
 
+            <!-- Вложенный спойлер: Здания и застройка OSM -->
+            <details class="dem-hud-spoiler sub-spoiler" id="spoiler-vs-buildings" style="margin-top: 6px;">
+              <summary class="dem-hud-spoiler-summary sub-spoiler-title">
+                <div class="dem-hud-spoiler-left">
+                  <span>🏢 Здания и застройка (OpenFreeMap / OSM)</span>
+                </div>
+                <div class="dem-hud-spoiler-right">
+                  <button type="button" class="dem-hud-switch-btn js-hud-tools-toggle active" data-sync-checkbox="vs-bldg-on">Выкл</button>
+                  <span class="chevron">▼</span>
+                </div>
+              </summary>
+              <div class="dem-hud-spoiler-body">
+                <label class="toggle-item" style="margin: 0;">
+                  <div>
+                    <span style="font-size: 11px; font-weight: 700; color: #818cf8;">Учитывать высоту зданий (до 4 км)</span>
+                    <small class="hint-text">Блокировка обзора домами по данным height / levels (OpenFreeMap z14)</small>
+                  </div>
+                  <input type="checkbox" id="vs-bldg-on" checked>
+                  <span class="toggle-switch"></span>
+                </label>
+                <div id="vs-bldg-sub" class="dem-sub-dimmable" style="margin-top: 6px;">
+                  <div class="dem-hud-row" style="margin: 0;">
+                    <label for="vs-bldg-def-h">
+                      <span>Высота домов без тегов в OSM:</span>
+                      <b id="vs-bldg-def-h-val" style="color: var(--accent);">7 м</b>
+                    </label>
+                    <input type="range" id="vs-bldg-def-h" min="3" max="30" step="1" value="7" class="styled-range">
+                  </div>
+                </div>
+              </div>
+            </details>
+
             <!-- Вложенный спойлер 3.2: Качество и внешний вид -->
-            <details class="dem-hud-spoiler sub-spoiler" id="spoiler-vs-visual">
+             <details class="dem-hud-spoiler sub-spoiler" id="spoiler-vs-visual">           
               <summary class="dem-hud-spoiler-summary sub-spoiler-title">
                 <div class="dem-hud-spoiler-left"><span>🎨 Качество расчёта и отображение</span></div>
                 <div class="dem-hud-spoiler-right"><span class="chevron">▼</span></div>
@@ -7541,8 +7835,19 @@
                   <div id="vs-diag-canopy-counts" style="font-size: 10px; color: var(--text-muted);">--</div>
                   <div id="vs-diag-canopy-blocked" style="color:#f59e0b; font-size:10px;" hidden></div>
                 </div>
+
+                <div class="dem-hud-card-inner" style="font-size: 11px; line-height: 1.4;">
+                  <div style="display:flex; justify-content:space-between; align-items:center;">
+                    <b>🏢 Застройка (OSM / OpenFreeMap):</b>
+                    <span id="vs-diag-bldg-badge" class="dem-hud-badge-mini">--</span>
+                  </div>
+                  <div>Активный узел: <b id="vs-diag-bldg-host">--</b></div>
+                  <div>Задержка слоя: <b id="vs-diag-bldg-time">--</b></div>
+                  <div id="vs-diag-bldg-counts" style="font-size: 10px; color: var(--text-muted);">--</div>
+                </div>
               </div>
             </details>
+
 
           </div><!-- /#viewshed-settings-container -->
         </div>
@@ -7754,6 +8059,21 @@
 
           </div><!-- /#audibility-settings-container -->
         </div>
+      </details>
+
+      <!-- 4.5. ОТКРЫТОСТЬ НЕБА (SKY VIEW FACTOR) -->
+      <details class="dem-hud-spoiler" id="spoiler-hud-svf-tool">
+        <summary class="dem-hud-spoiler-summary">
+          <div class="dem-hud-spoiler-left">
+            <span>☀️ Открытость неба (SVF)</span>
+            <span id="dem-hud-svf-tool-status-badge" class="dem-hud-badge-mini">Выкл</span>
+          </div>
+          <div class="dem-hud-spoiler-right">
+            <button type="button" id="btn-svf-tool-toggle-quick" class="dem-hud-switch-btn" title="Вкл/Выкл слой открытости неба (SVF)">Вкл</button>
+            <span class="chevron">▼</span>
+          </div>
+        </summary>
+        <div class="dem-hud-spoiler-body"></div>
       </details>
 
       <!-- 5. КАРТА РАСТИТЕЛЬНОСТИ И ГРАВЮРНЫЙ ЛЕС (1М META CHM) -->
@@ -10154,6 +10474,7 @@
   <script src="js/viewshed.js"></script>
   <script src="js/audibility.js"></script>
   <script src="js/demRelief.js"></script>
+  <script src="js/skyViewFactor.js"></script>
   <script src="js/demPresets.js"></script> 
   <script src="js/demQuickPanel.js"></script>
   <script src="js/clouds.js"></script>
@@ -10181,7 +10502,9 @@
   <script src="js/offlineArea.js"></script>
   <script src="js/exportArea.js"></script>
   <script src="js/terrainOverlays.js"></script>
+  <script src="js/nspd-cadastre.js"></script>
 
+  <script src="js/customTileMaps.js"></script>
   <script src="js/appProfiles.js"></script>
   <script src="js/main.js"></script>
 
