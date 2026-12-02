@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'wm-shell-v118';
+const SHELL_CACHE = 'wm-shell-v119';
 const FALLBACK_CACHE = 'wm-fallback-v2';
 const TILES_CACHE = 'wm-tiles-v1';
 const MAX_CACHED_TILES = 15000;
@@ -63,6 +63,7 @@ const ASSETS_TO_CACHE = [
   'js/viewshed.js',
   'js/audibility.js',
   'js/demRelief.js',
+  'js/skyViewFactor.js',
   'js/demPresets.js',
   'js/demQuickPanel.js',
   'js/clouds.js',
@@ -80,6 +81,8 @@ const ASSETS_TO_CACHE = [
   'js/offlineArea.js',
   'js/exportArea.js',
   'js/terrainOverlays.js',
+  'js/nspd-cadastre.js',
+  'js/customTileMaps.js',
   'js/appProfiles.js',
   'js/main.js',
   // Лениво подгружаемые модули 3D-редакторов и полёта
@@ -200,6 +203,8 @@ function isTileRequest(url) {
     url.includes('maps-for-free.com') ||
     url.includes('virtualearth.net') ||
     url.includes('yandex.net') ||
+    url.includes('fgislk.gov.ru') ||
+    url.includes('nspd.gov.ru/api/aeggis/') ||
     url.includes('wikimapia.org/?x=') ||
     url.includes('wikimapia.org/x=') ||
 
@@ -231,6 +236,7 @@ function isDynamicApiRequest(url) {
     url.includes('inaturalist.org') ||
     url.includes('inaturalist-open-data') ||
     url.includes('isric.org') ||
+    url.includes('nspd.gov.ru') ||
     url.includes('nominatim') ||
     url.includes('photon') ||
     url.includes('overpass') ||
@@ -265,12 +271,15 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Полностью исключаем запросы к Supabase (отряд / чат / присутствие) из перехвата SW
+  let parsedUrl = null;
   try {
-    const parsedUrl = new URL(url);
+    parsedUrl = new URL(url);
     if (parsedUrl.hostname.endsWith('supabase.co') || parsedUrl.hostname.endsWith('supabase.in')) {
       return;
     }
-  } catch (e) {}
+  } catch (e) {
+    return;
+  }
 
   // 1. Навигация: Network-first с коротким таймаутом и фоллбэком на кэш
   if (req.mode === 'navigate') {
@@ -322,6 +331,11 @@ self.addEventListener('fetch', (event) => {
 
   // 3. Внешние динамические API и токены — всегда напрямую в сеть
   if (isDynamicApiRequest(url)) {
+    return;
+  }
+
+  // Не кэшируем сторонние домены (внешние фото, кастомные URL и т.д.) в кэш оболочки
+  if (parsedUrl.origin !== self.location.origin) {
     return;
   }
 
