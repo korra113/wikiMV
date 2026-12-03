@@ -151,7 +151,7 @@ jobs:
               f.write(content)
           EOF
 
-          # Создаем отдельный класс фоновой службы TrackingForegroundService.java
+          # Создаем класс фоновой службы TrackingForegroundService.java
           cat << 'EOF' > android/app/src/main/java/com/wikimapia/viewer/TrackingForegroundService.java
           package com.wikimapia.viewer;
 
@@ -269,6 +269,1103 @@ jobs:
           }
           EOF
 
+          # Создаем нативный менеджер офлайн-карт OfflineMapManager.java (.pmtiles, .mbtiles, .sqlitedb)
+          cat << 'EOF' > android/app/src/main/java/com/wikimapia/viewer/OfflineMapManager.java
+          package com.wikimapia.viewer;
+
+          import android.content.ContentResolver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.database.Cursor;
+          import android.database.sqlite.SQLiteDatabase;
+          import android.net.Uri;
+          import android.os.ParcelFileDescriptor;
+          import android.provider.OpenableColumns;
+          import android.webkit.WebResourceRequest;
+          import android.webkit.WebResourceResponse;
+          import android.webkit.WebView;
+          import java.io.ByteArrayInputStream;
+          import java.io.ByteArrayOutputStream;
+          import java.io.File;
+          import java.io.FileInputStream;
+          import java.io.FileOutputStream;
+          import java.io.IOException;
+          import java.io.InputStream;
+          import java.nio.ByteBuffer;
+          import java.nio.ByteOrder;
+          import java.nio.channels.FileChannel;
+          import java.nio.charset.StandardCharsets;
+          import java.util.ArrayList;
+          import java.util.HashMap;
+          import java.util.HashSet;
+          import java.util.LinkedHashMap;
+          import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.Set;
+          import java.util.concurrent.ConcurrentHashMap;
+          import java.util.zip.GZIPInputStream;
+          import org.json.JSONArray;
+          import org.json.JSONObject;
+
+          public class OfflineMapManager {
+              private static final String PREFIX = "/__offline_tiles__/";
+              private static final String META_FILE = "offline_maps_index.json";
+              private static final String MAPS_DIR = "offline_maps";
+
+              private final Context context;
+              private final File mapsDir;
+              private final File indexFile;
+              private final Map<String, ArchiveEntry> archives = new ConcurrentHashMap<>();
+              private final Map<String, ArchiveEntry> pendingArchives = new ConcurrentHashMap<>();
+              private volatile WebView webView;
+
+              public OfflineMapManager(Context context) {
+                  this.context = context.getApplicationContext();
+                  this.mapsDir = new File(this.context.getFilesDir(), MAPS_DIR);
+                  if (!this.mapsDir.exists()) {
+                      this.mapsDir.mkdirs();
+                  }
+                  this.indexFile = new File(this.mapsDir, META_FILE);
+                  loadSavedIndex();
+              }
+
+              public void setWebView(WebView webView) {
+                  this.webView = webView;
+              }
+
+              private void emitJsEvent(String eventName, JSONObject detail) {
+                  WebView wv = this.webView;
+                  if (wv == null) return;
+                  final String jsonLiteral = JSONObject.quote(detail.toString());
+                  final String js = "window.dispatchEvent(new CustomEvent(" + JSONObject.quote(eventName)
+                          + ", { detail: JSON.parse(" + jsonLiteral + ") }));";
+                  wv.post(() -> wv.evaluateJavascript(js, null));
+              }
+
+              public void notifyPickError(String message) {
+                  try {
+                      JSONObject err = new JSONObject();
+                      err.put("error", message != null ? message : "Ошибка выбора файла");
+                      emitJsEvent("wm:native-offline-picked", err);
+                  } catch (Exception ignored) {}
+              }
+
+              public void notifyPickCancelled() {
+                  notifyPickError("cancelled");
+              }
+
+              public void handlePickedUri(Uri uri) {
+                  new Thread(() -> {
+                      try {
+                          // Очищаем прошлые неподтверждённые временные файлы
+                          clearPending();
+
+                          ContentResolver cr = context.getContentResolver();
+                          String fileName = "offline_map";
+                          long fileSize = -1L;
+
+                          try (Cursor c = cr.query(uri, new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null)) {
+                              if (c != null && c.moveToFirst()) {
+                                  int nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                                  int sizeIdx = c.getColumnIndex(OpenableColumns.SIZE);
+                                  if (nameIdx >= 0 && !c.isNull(nameIdx)) fileName = c.getString(nameIdx);
+                                  if (sizeIdx >= 0 && !c.isNull(sizeIdx)) fileSize = c.getLong(sizeIdx);
+                              }
+                          } catch (Exception ignored) {}
+
+                          if (fileName == null || fileName.isEmpty()) {
+                              String last = uri.getLastPathSegment();
+                              fileName = (last != null && !last.isEmpty()) ? last : "offline_map";
+                          }
+
+                          String ext = "";
+                          int dot = fileName.lastIndexOf('.');
+                          if (dot >= 0) ext = fileName.substring(dot + 1).toLowerCase(Locale.ROOT);
+
+                          String id = "off_" + System.currentTimeMillis() + "_" + Integer.toHexString((int) (Math.random() * 65535));
+                          ArchiveEntry entry = new ArchiveEntry();
+                          entry.id = id;
+                          entry.fileName = fileName;
+                          entry.fileSize = Math.max(0L, fileSize);
+                          entry.kind = "overlay";
+                          entry.visible = true;
+                          entry.opacity = 85;
+                          entry.blendMode = "normal";
+                          entry.zoomScheme = "auto";
+                          entry.updatedAt = System.currentTimeMillis();
+
+                          if ("pmtiles".equals(ext)) {
+                              try {
+                                  cr.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                              } catch (Exception ignored) {}
+
+                              entry.archiveType = "pmtiles";
+                              entry.uriString = uri.toString();
+
+                              PmTilesArchive pm = new PmTilesArchive(context, uri);
+                              pm.open();
+                              if (entry.fileSize <= 0) entry.fileSize = pm.getFileSize();
+                              entry.pmArchive = pm;
+                              entry.name = (pm.name != null && !pm.name.isEmpty()) ? pm.name : stripExtension(fileName);
+                              entry.minZoom = pm.minZoom;
+                              entry.maxZoom = pm.maxZoom;
+                              entry.bounds = pm.bounds;
+                              entry.isVector = pm.isVector;
+                              entry.format = pm.format;
+                              entry.attribution = pm.attribution;
+                          } else if ("mbtiles".equals(ext) || "sqlitedb".equals(ext) || "sqlite".equals(ext) || "db".equals(ext)) {
+                              File dest = new File(mapsDir, id + ".sqlite");
+                              copyUriToFileWithProgress(cr, uri, dest, fileSize);
+
+                              entry.fileSize = dest.length();
+                              entry.localPath = dest.getAbsolutePath();
+
+                              SqliteTileArchive sq = new SqliteTileArchive(dest.getAbsolutePath(), ext);
+                              sq.open("auto");
+                              entry.sqArchive = sq;
+                              entry.archiveType = sq.archiveType;
+                              entry.name = (sq.name != null && !sq.name.isEmpty()) ? sq.name : stripExtension(fileName);
+                              entry.minZoom = sq.minZoom;
+                              entry.maxZoom = sq.maxZoom;
+                              entry.bounds = sq.bounds;
+                              entry.isVector = sq.isVector;
+                              entry.format = sq.format;
+                              entry.zoomScheme = sq.zoomScheme;
+                              entry.effectiveScheme = sq.effectiveScheme;
+                              entry.attribution = sq.attribution;
+                          } else {
+                              notifyPickError("Неподдерживаемый формат. Выберите .pmtiles, .mbtiles или .sqlitedb");
+                              return;
+                          }
+
+                          pendingArchives.put(entry.id, entry);
+
+                          JSONObject payload = entry.toJson();
+                          payload.put("isNative", true);
+                          emitJsEvent("wm:native-offline-picked", payload);
+                      } catch (Throwable e) {
+                          notifyPickError(e.getMessage() != null ? e.getMessage() : e.toString());
+                      }
+                  }).start();
+              }
+
+              private void copyUriToFileWithProgress(ContentResolver cr, Uri uri, File dest, long totalBytes) throws IOException {
+                  byte[] buf = new byte[262144];
+                  long copied = 0L;
+                  long lastEmit = 0L;
+                  int lastPct = -1;
+
+                  try (InputStream in = cr.openInputStream(uri);
+                       FileOutputStream out = new FileOutputStream(dest)) {
+                      if (in == null) throw new IOException("Не удалось открыть выбранный файл");
+                      int n;
+                      while ((n = in.read(buf)) != -1) {
+                          out.write(buf, 0, n);
+                          copied += n;
+                          long now = System.currentTimeMillis();
+                          int pct = (totalBytes > 0) ? (int) Math.min(99L, (copied * 100L) / totalBytes) : 50;
+                          if (pct != lastPct && (now - lastEmit > 180 || pct >= 99)) {
+                              lastPct = pct;
+                              lastEmit = now;
+                              emitProgress(pct, copied, totalBytes);
+                          }
+                      }
+                      out.flush();
+                  } catch (IOException e) {
+                      if (dest.exists()) dest.delete();
+                      throw e;
+                  }
+                  emitProgress(100, copied, totalBytes > 0 ? totalBytes : copied);
+              }
+
+              private void emitProgress(int percent, long copied, long total) {
+                  try {
+                      JSONObject d = new JSONObject();
+                      d.put("percent", percent);
+                      String msg = (total > 0)
+                              ? String.format(Locale.ROOT, "Копирование архива: %d%% (%s / %s)", percent, fmtSize(copied), fmtSize(total))
+                              : String.format(Locale.ROOT, "Копирование архива: %s", fmtSize(copied));
+                      d.put("message", msg);
+                      emitJsEvent("wm:native-offline-progress", d);
+                  } catch (Exception ignored) {}
+              }
+
+              public String listOfflineMapsJson() {
+                  JSONArray arr = new JSONArray();
+                  for (ArchiveEntry entry : archives.values()) {
+                      try {
+                          arr.put(entry.toJson());
+                      } catch (Exception ignored) {}
+                  }
+                  return arr.toString();
+              }
+
+              public void updateOfflineMap(String id, String jsonConfig) {
+                  if (id == null || id.isEmpty()) return;
+                  try {
+                      ArchiveEntry entry = archives.get(id);
+                      if (entry == null) {
+                          entry = pendingArchives.remove(id);
+                          if (entry != null) {
+                              archives.put(id, entry);
+                          }
+                      }
+                      if (entry == null) return;
+
+                      if (jsonConfig != null && !jsonConfig.isEmpty()) {
+                          JSONObject cfg = new JSONObject(jsonConfig);
+                          if (cfg.has("name")) entry.name = cfg.optString("name", entry.name);
+                          if (cfg.has("kind")) entry.kind = cfg.optString("kind", entry.kind);
+                          if (cfg.has("visible")) entry.visible = cfg.optBoolean("visible", true);
+                          if (cfg.has("opacity")) entry.opacity = cfg.optInt("opacity", 85);
+                          if (cfg.has("blendMode")) entry.blendMode = cfg.optString("blendMode", "normal");
+                          if (cfg.has("zoomScheme")) {
+                              entry.zoomScheme = cfg.optString("zoomScheme", "auto");
+                              if (entry.sqArchive != null) {
+                                  entry.sqArchive.setZoomScheme(entry.zoomScheme);
+                                  entry.effectiveScheme = entry.sqArchive.effectiveScheme;
+                              }
+                          }
+                      }
+                      entry.updatedAt = System.currentTimeMillis();
+                      saveIndex();
+                  } catch (Exception ignored) {}
+              }
+
+              public void deleteOfflineMap(String id) {
+                  if (id == null || id.isEmpty()) return;
+                  ArchiveEntry entry = archives.remove(id);
+                  if (entry == null) entry = pendingArchives.remove(id);
+                  if (entry == null) return;
+
+                  entry.close();
+                  if (entry.localPath != null) {
+                      File f = new File(entry.localPath);
+                      if (f.exists()) f.delete();
+                  }
+                  if (entry.uriString != null) {
+                      boolean stillUsed = false;
+                      for (ArchiveEntry other : archives.values()) {
+                          if (entry.uriString.equals(other.uriString)) {
+                              stillUsed = true;
+                              break;
+                          }
+                      }
+                      if (!stillUsed) {
+                          try {
+                              context.getContentResolver().releasePersistableUriPermission(
+                                      Uri.parse(entry.uriString),
+                                      Intent.FLAG_GRANT_READ_URI_PERMISSION
+                              );
+                          } catch (Exception ignored) {}
+                      }
+                  }
+                  saveIndex();
+              }
+
+              private void clearPending() {
+                  for (ArchiveEntry entry : pendingArchives.values()) {
+                      entry.close();
+                      if (entry.localPath != null) {
+                          File f = new File(entry.localPath);
+                          if (f.exists()) f.delete();
+                      }
+                  }
+                  pendingArchives.clear();
+              }
+
+              public WebResourceResponse interceptTileRequest(WebResourceRequest request) {
+                  if (request == null || request.getUrl() == null) return null;
+                  Uri url = request.getUrl();
+                  if (!"localhost".equalsIgnoreCase(url.getHost())) return null;
+                  String path = url.getPath();
+                  if (path == null || !path.startsWith(PREFIX)) return null;
+
+                  if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
+                      return new WebResourceResponse("text/plain", "utf-8", 204, "No Content", corsHeaders(), new ByteArrayInputStream(new byte[0]));
+                  }
+
+                  String rest = path.substring(PREFIX.length());
+                  String[] parts = rest.split("/");
+                  if (parts.length < 4) return notFound();
+
+                  try {
+                      String id = Uri.decode(parts[0]);
+                      int z = Integer.parseInt(parts[1]);
+                      int x = Integer.parseInt(parts[2]);
+                      int y = Integer.parseInt(parts[3]);
+
+                      ArchiveEntry entry = archives.get(id);
+                      if (entry == null) return notFound();
+
+                      byte[] data = entry.getTile(z, x, y);
+                      if (data == null || data.length == 0) return notFound();
+
+                      String mime = sniffImageMime(data);
+                      return new WebResourceResponse(mime, null, 200, "OK", corsHeaders(), new ByteArrayInputStream(data));
+                  } catch (Throwable ignored) {
+                      return notFound();
+                  }
+              }
+
+              private Map<String, String> corsHeaders() {
+                  Map<String, String> h = new HashMap<>();
+                  h.put("Access-Control-Allow-Origin", "*");
+                  h.put("Cache-Control", "no-store");
+                  return h;
+              }
+
+              private WebResourceResponse notFound() {
+                  return new WebResourceResponse("image/png", null, 404, "Not Found", corsHeaders(), new ByteArrayInputStream(new byte[0]));
+              }
+
+              public void closeAll() {
+                  clearPending();
+                  for (ArchiveEntry entry : archives.values()) {
+                      entry.close();
+                  }
+              }
+
+              private synchronized void saveIndex() {
+                  try {
+                      JSONArray arr = new JSONArray();
+                      for (ArchiveEntry entry : archives.values()) {
+                          arr.put(entry.toJson());
+                      }
+                      try (FileOutputStream fos = new FileOutputStream(indexFile)) {
+                          fos.write(arr.toString().getBytes(StandardCharsets.UTF_8));
+                          fos.flush();
+                      }
+                  } catch (Exception ignored) {}
+              }
+
+              private void loadSavedIndex() {
+                  Set<String> validFiles = new HashSet<>();
+                  validFiles.add(META_FILE);
+
+                  if (indexFile.exists()) {
+                      try (FileInputStream fis = new FileInputStream(indexFile)) {
+                          byte[] raw = readAllBytes(fis);
+                          JSONArray arr = new JSONArray(new String(raw, StandardCharsets.UTF_8));
+                          for (int i = 0; i < arr.length(); i++) {
+                              JSONObject o = arr.optJSONObject(i);
+                              if (o == null) continue;
+                              ArchiveEntry entry = ArchiveEntry.fromJson(o);
+                              if (entry.localPath != null) {
+                                  File lf = new File(entry.localPath);
+                                  if (!lf.exists()) continue;
+                                  validFiles.add(lf.getName());
+                              }
+                              archives.put(entry.id, entry);
+                          }
+                      } catch (Exception ignored) {}
+                  }
+
+                  // Удаляем бесхозные временные файлы от прерванных импортов
+                  File[] files = mapsDir.listFiles();
+                  if (files != null) {
+                      for (File f : files) {
+                          if (!validFiles.contains(f.getName())) {
+                              f.delete();
+                          }
+                      }
+                  }
+              }
+
+              private static String stripExtension(String name) {
+                  int dot = name.lastIndexOf('.');
+                  return dot > 0 ? name.substring(0, dot) : name;
+              }
+
+              private static String fmtSize(long bytes) {
+                  if (bytes < 1024) return bytes + " Б";
+                  if (bytes < 1048576) return String.format(Locale.ROOT, "%.1f КБ", bytes / 1024.0);
+                  if (bytes < 1073741824) return String.format(Locale.ROOT, "%.1f МБ", bytes / 1048576.0);
+                  return String.format(Locale.ROOT, "%.2f ГБ", bytes / 1073741824.0);
+              }
+
+              private static String sniffImageMime(byte[] u8) {
+                  if (u8 == null || u8.length < 4) return "application/octet-stream";
+                  if ((u8[0] & 0xFF) == 0x89 && u8[1] == 0x50 && u8[2] == 0x4E && u8[3] == 0x47) return "image/png";
+                  if ((u8[0] & 0xFF) == 0xFF && (u8[1] & 0xFF) == 0xD8 && (u8[2] & 0xFF) == 0xFF) return "image/jpeg";
+                  if (u8[0] == 0x47 && u8[1] == 0x49 && u8[2] == 0x46) return "image/gif";
+                  if (u8.length >= 12 && u8[0] == 0x52 && u8[1] == 0x49 && u8[2] == 0x46 && u8[3] == 0x46
+                          && u8[8] == 0x57 && u8[9] == 0x45 && u8[10] == 0x42 && u8[11] == 0x50) {
+                      return "image/webp";
+                  }
+                  return "image/png";
+              }
+
+              private static byte[] readAllBytes(InputStream is) throws IOException {
+                  ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                  byte[] buf = new byte[16384];
+                  int n;
+                  while ((n = is.read(buf)) != -1) bos.write(buf, 0, n);
+                  return bos.toByteArray();
+              }
+
+              private static byte[] gunzip(byte[] src) throws IOException {
+                  try (GZIPInputStream gis = new GZIPInputStream(new ByteArrayInputStream(src))) {
+                      return readAllBytes(gis);
+                  }
+              }
+
+              private class ArchiveEntry {
+                  String id;
+                  String name;
+                  String fileName;
+                  String archiveType;
+                  String kind = "overlay";
+                  boolean visible = true;
+                  int opacity = 85;
+                  String blendMode = "normal";
+                  String zoomScheme = "auto";
+                  String effectiveScheme = "xyz";
+                  int minZoom = 0;
+                  int maxZoom = 18;
+                  double[][] bounds;
+                  boolean isVector = false;
+                  String format = "png";
+                  String attribution = "";
+                  long fileSize = 0L;
+                  long updatedAt = 0L;
+                  String uriString;
+                  String localPath;
+
+                  volatile PmTilesArchive pmArchive;
+                  volatile SqliteTileArchive sqArchive;
+
+                  synchronized void ensureOpened() throws IOException {
+                      if ("pmtiles".equals(archiveType)) {
+                          if (pmArchive == null && uriString != null) {
+                              PmTilesArchive pm = new PmTilesArchive(context, Uri.parse(uriString));
+                              pm.open();
+                              pmArchive = pm;
+                          }
+                      } else {
+                          if (sqArchive == null && localPath != null) {
+                              SqliteTileArchive sq = new SqliteTileArchive(localPath, archiveType);
+                              sq.open(zoomScheme);
+                              sqArchive = sq;
+                          }
+                      }
+                  }
+
+                  byte[] getTile(int z, int x, int y) {
+                      try {
+                          ensureOpened();
+                          if (pmArchive != null) return pmArchive.getTile(z, x, y);
+                          if (sqArchive != null) return sqArchive.getTile(z, x, y);
+                      } catch (Throwable ignored) {}
+                      return null;
+                  }
+
+                  void close() {
+                      if (pmArchive != null) {
+                          pmArchive.close();
+                          pmArchive = null;
+                      }
+                      if (sqArchive != null) {
+                          sqArchive.close();
+                          sqArchive = null;
+                      }
+                  }
+
+                  JSONObject toJson() throws Exception {
+                      JSONObject o = new JSONObject();
+                      o.put("id", id);
+                      o.put("name", name != null ? name : "Офлайн-карта");
+                      if (fileName != null) o.put("fileName", fileName);
+                      o.put("archiveType", archiveType);
+                      o.put("kind", kind);
+                      o.put("visible", visible);
+                      o.put("opacity", opacity);
+                      o.put("blendMode", blendMode);
+                      o.put("zoomScheme", zoomScheme);
+                      o.put("effectiveScheme", effectiveScheme);
+                      o.put("minZoom", minZoom);
+                      o.put("maxZoom", maxZoom);
+                      o.put("isVector", isVector);
+                      o.put("format", format);
+                      o.put("attribution", attribution != null ? attribution : "");
+                      o.put("fileSize", fileSize);
+                      o.put("updatedAt", updatedAt);
+                      if (uriString != null) o.put("uriString", uriString);
+                      if (localPath != null) o.put("localPath", localPath);
+                      if (bounds != null) {
+                          JSONArray bArr = new JSONArray();
+                          bArr.put(new JSONArray().put(bounds[0][0]).put(bounds[0][1]));
+                          bArr.put(new JSONArray().put(bounds[1][0]).put(bounds[1][1]));
+                          o.put("bounds", bArr);
+                      }
+                      return o;
+                  }
+
+                  static ArchiveEntry fromJson(JSONObject o) {
+                      ArchiveEntry e = new ArchiveEntry();
+                      e.id = o.optString("id");
+                      e.name = o.optString("name", "Офлайн-карта");
+                      e.fileName = o.optString("fileName", null);
+                      e.archiveType = o.optString("archiveType", "pmtiles");
+                      e.kind = o.optString("kind", "overlay");
+                      e.visible = o.optBoolean("visible", true);
+                      e.opacity = o.optInt("opacity", 85);
+                      e.blendMode = o.optString("blendMode", "normal");
+                      e.zoomScheme = o.optString("zoomScheme", "auto");
+                      e.effectiveScheme = o.optString("effectiveScheme", "xyz");
+                      e.minZoom = o.optInt("minZoom", 0);
+                      e.maxZoom = o.optInt("maxZoom", 18);
+                      e.isVector = o.optBoolean("isVector", false);
+                      e.format = o.optString("format", "png");
+                      e.attribution = o.optString("attribution", "");
+                      e.fileSize = o.optLong("fileSize", 0L);
+                      e.updatedAt = o.optLong("updatedAt", System.currentTimeMillis());
+                      e.uriString = o.has("uriString") ? o.optString("uriString", null) : null;
+                      e.localPath = o.has("localPath") ? o.optString("localPath", null) : null;
+                      JSONArray bArr = o.optJSONArray("bounds");
+                      if (bArr != null && bArr.length() == 2) {
+                          JSONArray sw = bArr.optJSONArray(0);
+                          JSONArray ne = bArr.optJSONArray(1);
+                          if (sw != null && ne != null) {
+                              e.bounds = new double[][]{
+                                      {sw.optDouble(0), sw.optDouble(1)},
+                                      {ne.optDouble(0), ne.optDouble(1)}
+                              };
+                          }
+                      }
+                      return e;
+                  }
+              }
+
+              // =========================================================================
+              // НАТИВНЫЙ РИДЕР PMTILES v3 (ПОТОЧНОЕ ЧТЕНИЕ ПО БАЙТАМ БЕЗ КОПИРОВАНИЯ)
+              // =========================================================================
+              private static class PmDirEntry {
+                  long tileId;
+                  long offset;
+                  long length;
+                  long runLength;
+              }
+
+              private static class PmTilesArchive {
+                  private final Context ctx;
+                  private final Uri uri;
+                  private ParcelFileDescriptor pfd;
+                  private FileInputStream fis;
+                  private FileChannel channel;
+                  private long fileSize;
+
+                  long rootDirOffset, rootDirLength;
+                  long jsonMetaOffset, jsonMetaLength;
+                  long leafDirsOffset, leafDirsLength;
+                  long tileDataOffset, tileDataLength;
+                  int internalCompression, tileCompression, tileType;
+                  int minZoom, maxZoom;
+                  double[][] bounds;
+                  String name = "";
+                  String attribution = "";
+                  String format = "png";
+                  boolean isVector = false;
+
+                  private PmDirEntry[] rootDir = new PmDirEntry[0];
+                  private final Map<String, PmDirEntry[]> leafCache = new LinkedHashMap<String, PmDirEntry[]>(64, 0.75f, true) {
+                      @Override
+                      protected boolean removeEldestEntry(Map.Entry<String, PmDirEntry[]> eldest) {
+                          return size() > 64;
+                      }
+                  };
+
+                  PmTilesArchive(Context ctx, Uri uri) {
+                      this.ctx = ctx;
+                      this.uri = uri;
+                  }
+
+                  synchronized void open() throws IOException {
+                      pfd = ctx.getContentResolver().openFileDescriptor(uri, "r");
+                      if (pfd == null) throw new IOException("Не удалось открыть файл PMTiles");
+                      fis = new FileInputStream(pfd.getFileDescriptor());
+                      channel = fis.getChannel();
+                      fileSize = channel.size();
+                      if (fileSize < 127) throw new IOException("Файл слишком мал для PMTiles");
+
+                      byte[] hdr = readSlice(0, 127);
+                      String magic = new String(hdr, 0, 7, StandardCharsets.US_ASCII);
+                      if (!"PMTiles".equals(magic)) throw new IOException("Неверная сигнатура PMTiles");
+                      int version = hdr[7] & 0xFF;
+                      if (version != 3) throw new IOException("Поддерживается только PMTiles v3 (обнаружена v" + version + ")");
+
+                      ByteBuffer bb = ByteBuffer.wrap(hdr).order(ByteOrder.LITTLE_ENDIAN);
+                      rootDirOffset = bb.getLong(8);
+                      rootDirLength = bb.getLong(16);
+                      jsonMetaOffset = bb.getLong(24);
+                      jsonMetaLength = bb.getLong(32);
+                      leafDirsOffset = bb.getLong(40);
+                      leafDirsLength = bb.getLong(48);
+                      tileDataOffset = bb.getLong(56);
+                      tileDataLength = bb.getLong(64);
+                      internalCompression = hdr[97] & 0xFF;
+                      tileCompression = hdr[98] & 0xFF;
+                      tileType = hdr[99] & 0xFF;
+                      minZoom = hdr[100] & 0xFF;
+                      maxZoom = hdr[101] & 0xFF;
+
+                      double minLon = bb.getInt(102) / 1e7;
+                      double minLat = bb.getInt(106) / 1e7;
+                      double maxLon = bb.getInt(110) / 1e7;
+                      double maxLat = bb.getInt(114) / 1e7;
+                      bounds = new double[][]{{minLat, minLon}, {maxLat, maxLon}};
+
+                      isVector = (tileType == 1);
+                      switch (tileType) {
+                          case 1: format = "mvt"; break;
+                          case 2: format = "png"; break;
+                          case 3: format = "jpg"; break;
+                          case 4: format = "webp"; break;
+                          case 5: format = "avif"; break;
+                          default: format = "png"; break;
+                      }
+
+                      if (jsonMetaLength > 0 && jsonMetaLength < 4 * 1024 * 1024) {
+                          try {
+                              byte[] mRaw = readSlice(jsonMetaOffset, (int) jsonMetaLength);
+                              byte[] mDec = decompressInternal(mRaw);
+                              JSONObject meta = new JSONObject(new String(mDec, StandardCharsets.UTF_8));
+                              name = meta.optString("name", "");
+                              attribution = meta.optString("attribution", "");
+                          } catch (Exception ignored) {}
+                      }
+
+                      if (rootDirLength > 0) {
+                          byte[] rRaw = readSlice(rootDirOffset, (int) rootDirLength);
+                          byte[] rDec = decompressInternal(rRaw);
+                          rootDir = deserializeDirectory(rDec);
+                      }
+                  }
+
+                  long getFileSize() {
+                      return fileSize;
+                  }
+
+                  private byte[] readSlice(long offset, int length) throws IOException {
+                      if (length <= 0) return new byte[0];
+                      ByteBuffer dst = ByteBuffer.allocate(length);
+                      long pos = offset;
+                      while (dst.hasRemaining()) {
+                          int r = channel.read(dst, pos);
+                          if (r < 0) break;
+                          pos += r;
+                      }
+                      if (dst.position() < length) {
+                          byte[] partial = new byte[dst.position()];
+                          dst.flip();
+                          dst.get(partial);
+                          return partial;
+                      }
+                      return dst.array();
+                  }
+
+                  private byte[] decompressInternal(byte[] data) throws IOException {
+                      if (internalCompression == 0 || internalCompression == 1) return data;
+                      if (internalCompression == 2) return gunzip(data);
+                      throw new IOException("Сжатие каталога PMTiles (codec=" + internalCompression + ") не поддерживается");
+                  }
+
+                  private byte[] decompressTile(byte[] data) throws IOException {
+                      if (tileCompression == 0 || tileCompression == 1) return data;
+                      if (tileCompression == 2) return gunzip(data);
+                      throw new IOException("Сжатие тайлов PMTiles (codec=" + tileCompression + ") не поддерживается");
+                  }
+
+                  private static long readVarint(byte[] u8, int[] pos) {
+                      long val = 0;
+                      int shift = 0;
+                      while (pos[0] < u8.length) {
+                          int b = u8[pos[0]++] & 0xFF;
+                          val |= (long) (b & 0x7F) << shift;
+                          if ((b & 0x80) == 0) return val;
+                          shift += 7;
+                      }
+                      return val;
+                  }
+
+                  private static PmDirEntry[] deserializeDirectory(byte[] u8) {
+                      int[] pos = new int[]{0};
+                      int num = (int) readVarint(u8, pos);
+                      PmDirEntry[] entries = new PmDirEntry[num];
+                      long lastId = 0;
+                      for (int i = 0; i < num; i++) {
+                          lastId += readVarint(u8, pos);
+                          entries[i] = new PmDirEntry();
+                          entries[i].tileId = lastId;
+                      }
+                      for (int i = 0; i < num; i++) entries[i].runLength = readVarint(u8, pos);
+                      for (int i = 0; i < num; i++) entries[i].length = readVarint(u8, pos);
+                      for (int i = 0; i < num; i++) {
+                          long tmp = readVarint(u8, pos);
+                          if (tmp == 0 && i > 0) {
+                              entries[i].offset = entries[i - 1].offset + entries[i - 1].length;
+                          } else {
+                              entries[i].offset = tmp - 1;
+                          }
+                      }
+                      return entries;
+                  }
+
+                  private static PmDirEntry findEntry(PmDirEntry[] entries, long tileId) {
+                      int m = 0;
+                      int n = entries.length - 1;
+                      while (m <= n) {
+                          int k = (n + m) >>> 1;
+                          long cmp = tileId - entries[k].tileId;
+                          if (cmp > 0) m = k + 1;
+                          else if (cmp < 0) n = k - 1;
+                          else return entries[k];
+                      }
+                      if (n >= 0) {
+                          if (entries[n].runLength == 0) return entries[n];
+                          if (tileId - entries[n].tileId < entries[n].runLength) return entries[n];
+                      }
+                      return null;
+                  }
+
+                  private static long zxyToTileId(int z, int x, int y) {
+                      if (z < 0 || z > 26) return -1;
+                      long pow2z = 1L << z;
+                      if (x < 0 || y < 0 || x >= pow2z || y >= pow2z) return -1;
+                      long acc = ((1L << (2 * z)) - 1L) / 3L;
+                      long tx = x;
+                      long ty = y;
+                      for (int a = z - 1; a >= 0; a--) {
+                          long s = 1L << a;
+                          long rx = (tx & s) != 0 ? 1L : 0L;
+                          long ry = (ty & s) != 0 ? 1L : 0L;
+                          acc += ((3L * rx) ^ ry) * (1L << (2 * a));
+                          if (ry == 0) {
+                              if (rx != 0) {
+                                  tx = s - 1L - tx;
+                                  ty = s - 1L - ty;
+                              }
+                              long tmp = tx;
+                              tx = ty;
+                              ty = tmp;
+                          }
+                      }
+                      return acc;
+                  }
+
+                  private PmDirEntry[] getLeafDir(long offset, int length) throws IOException {
+                      String key = offset + "_" + length;
+                      synchronized (leafCache) {
+                          PmDirEntry[] cached = leafCache.get(key);
+                          if (cached != null) return cached;
+                      }
+                      byte[] raw = readSlice(leafDirsOffset + offset, length);
+                      byte[] dec = decompressInternal(raw);
+                      PmDirEntry[] dir = deserializeDirectory(dec);
+                      synchronized (leafCache) {
+                          leafCache.put(key, dir);
+                      }
+                      return dir;
+                  }
+
+                  byte[] getTile(int z, int x, int y) throws IOException {
+                      if (z < minZoom || z > maxZoom) return null;
+                      long tileId = zxyToTileId(z, x, y);
+                      if (tileId < 0) return null;
+
+                      PmDirEntry[] dir = rootDir;
+                      for (int depth = 0; depth <= 3; depth++) {
+                          PmDirEntry entry = findEntry(dir, tileId);
+                          if (entry == null) return null;
+                          if (entry.runLength > 0) {
+                              byte[] raw = readSlice(tileDataOffset + entry.offset, (int) entry.length);
+                              return decompressTile(raw);
+                          }
+                          dir = getLeafDir(entry.offset, (int) entry.length);
+                      }
+                      return null;
+                  }
+
+                  synchronized void close() {
+                      try { if (channel != null) channel.close(); } catch (Exception ignored) {}
+                      try { if (fis != null) fis.close(); } catch (Exception ignored) {}
+                      try { if (pfd != null) pfd.close(); } catch (Exception ignored) {}
+                      channel = null;
+                      fis = null;
+                      pfd = null;
+                  }
+              }
+
+              // =========================================================================
+              // НАТИВНЫЙ РИДЕР SQLITE (.mbtiles / .sqlitedb)
+              // =========================================================================
+              private static class SqliteTileArchive {
+                  private final String path;
+                  private SQLiteDatabase db;
+                  String archiveType = "mbtiles";
+                  String name = "";
+                  String attribution = "";
+                  String format = "png";
+                  boolean isVector = false;
+                  int minZoom = 0;
+                  int maxZoom = 18;
+                  double[][] bounds = null;
+                  String zoomScheme = "auto";
+                  String effectiveScheme = "xyz";
+                  String blobCol = "tile_data";
+
+                  SqliteTileArchive(String path, String extHint) {
+                      this.path = path;
+                      if ("sqlitedb".equals(extHint)) this.archiveType = "sqlitedb";
+                  }
+
+                  synchronized void open(String schemeOverride) throws IOException {
+                      db = SQLiteDatabase.openDatabase(path, null, SQLiteDatabase.OPEN_READONLY | SQLiteDatabase.NO_LOCALIZED_COLLATORS);
+
+                      Map<String, String> metadata = new HashMap<>();
+                      if (hasObject("metadata")) {
+                          try (Cursor c = db.rawQuery("SELECT name, value FROM metadata LIMIT 200", null)) {
+                              while (c.moveToNext()) {
+                                  String k = c.isNull(0) ? null : c.getString(0);
+                                  String v = c.isNull(1) ? "" : c.getString(1);
+                                  if (k != null) metadata.put(k.toLowerCase(Locale.ROOT), v);
+                              }
+                          } catch (Exception ignored) {}
+                      }
+
+                      Map<String, String> info = new HashMap<>();
+                      if (hasObject("info")) {
+                          try (Cursor c = db.rawQuery("SELECT * FROM info LIMIT 1", null)) {
+                              if (c.moveToFirst()) {
+                                  for (int i = 0; i < c.getColumnCount(); i++) {
+                                      String col = c.getColumnName(i).toLowerCase(Locale.ROOT);
+                                      if (!c.isNull(i)) info.put(col, c.getString(i));
+                                  }
+                              }
+                          } catch (Exception ignored) {}
+                      }
+
+                      List<String> tileCols = new ArrayList<>();
+                      try (Cursor c = db.rawQuery("PRAGMA table_info(tiles)", null)) {
+                          while (c.moveToNext()) {
+                              tileCols.add(c.getString(1).toLowerCase(Locale.ROOT));
+                          }
+                      }
+                      if (tileCols.isEmpty()) {
+                          throw new IOException("В базе не найдена таблица tiles (.mbtiles / .sqlitedb)");
+                      }
+
+                      boolean isMb = tileCols.contains("zoom_level") && tileCols.contains("tile_column") && tileCols.contains("tile_row");
+                      boolean isSq = tileCols.contains("x") && tileCols.contains("y") && tileCols.contains("z");
+
+                      if (isMb) {
+                          archiveType = "mbtiles";
+                          blobCol = "tile_data";
+                      } else if (isSq) {
+                          archiveType = "sqlitedb";
+                          blobCol = tileCols.contains("image") ? "image" : "tile_data";
+                      } else {
+                          throw new IOException("Неизвестная структура таблицы tiles");
+                      }
+
+                      String sampleMime = "image/png";
+                      try (Cursor c = db.rawQuery("SELECT " + blobCol + " FROM tiles WHERE " + blobCol + " IS NOT NULL LIMIT 1", null)) {
+                          if (c.moveToFirst()) {
+                              byte[] b = c.getBlob(0);
+                              if (b != null && b.length > 0) sampleMime = sniffImageMime(b);
+                          }
+                      } catch (Exception ignored) {}
+
+                      if ("sqlitedb".equals(archiveType)) {
+                          List<long[]> samples = new ArrayList<>();
+                          try (Cursor c = db.rawQuery("SELECT x, y, z FROM tiles LIMIT 60", null)) {
+                              while (c.moveToNext()) {
+                                  samples.add(new long[]{c.getLong(0), c.getLong(1), c.getLong(2)});
+                              }
+                          }
+
+                          boolean detectedRmaps = false;
+                          String tn = info.containsKey("tilenumbering") ? info.get("tilenumbering").toLowerCase(Locale.ROOT) : "";
+                          if ("bigplanet".equals(tn)) detectedRmaps = true;
+                          else if ("osm".equals(tn)) detectedRmaps = false;
+                          else {
+                              for (long[] s : samples) {
+                                  long x = s[0], y = s[1], z = s[2];
+                                  if (z < 0 || z > 22 || (z <= 20 && (x >= (1L << z) || y >= (1L << z)))) {
+                                      detectedRmaps = true;
+                                      break;
+                                  }
+                              }
+                          }
+
+                          zoomScheme = (schemeOverride != null && !schemeOverride.isEmpty()) ? schemeOverride : "auto";
+                          effectiveScheme = "auto".equals(zoomScheme) ? (detectedRmaps ? "rmaps" : "xyz") : zoomScheme;
+
+                          int minZ = 22, maxZ = 0;
+                          boolean hasZ = false;
+                          for (long[] s : samples) {
+                              int gz = "rmaps".equals(effectiveScheme) ? (17 - (int) s[2]) : (int) s[2];
+                              if (gz >= 0 && gz <= 22) {
+                                  minZ = Math.min(minZ, gz);
+                                  maxZ = Math.max(maxZ, gz);
+                                  hasZ = true;
+                              }
+                          }
+                          if (!hasZ) { minZ = 0; maxZ = 18; }
+
+                          try {
+                              if (info.containsKey("minzoom") && info.containsKey("maxzoom")) {
+                                  int iMin = Integer.parseInt(info.get("minzoom"));
+                                  int iMax = Integer.parseInt(info.get("maxzoom"));
+                                  if ("rmaps".equals(effectiveScheme) && !samples.isEmpty()) {
+                                      long rawMin = samples.get(0)[2];
+                                      if (rawMin >= Math.min(iMin, iMax) && rawMin <= Math.max(iMin, iMax)) {
+                                          minZ = Math.min(17 - iMin, 17 - iMax);
+                                          maxZ = Math.max(17 - iMin, 17 - iMax);
+                                      } else {
+                                          minZ = Math.min(iMin, iMax);
+                                          maxZ = Math.max(iMin, iMax);
+                                      }
+                                  } else {
+                                      minZ = Math.min(iMin, iMax);
+                                      maxZ = Math.max(iMin, iMax);
+                                  }
+                              }
+                          } catch (Exception ignored) {}
+
+                          minZoom = Math.max(0, Math.min(20, minZ));
+                          maxZoom = Math.max(minZoom, Math.min(22, maxZ));
+
+                          double sLat = 90, nLat = -90, wLon = 180, eLon = -180;
+                          for (long[] s : samples) {
+                              int gz = "rmaps".equals(effectiveScheme) ? (17 - (int) s[2]) : (int) s[2];
+                              if (gz >= 0 && gz <= 22) {
+                                  wLon = Math.min(wLon, tileXToLon(s[0], gz));
+                                  eLon = Math.max(eLon, tileXToLon(s[0] + 1, gz));
+                                  nLat = Math.max(nLat, tileYToLat(s[1], gz));
+                                  sLat = Math.min(sLat, tileYToLat(s[1] + 1, gz));
+                              }
+                          }
+                          if (nLat > sLat && eLon > wLon) {
+                              bounds = new double[][]{
+                                      {Math.max(-85.05, sLat), Math.max(-180, wLon)},
+                                      {Math.min(85.05, nLat), Math.min(180, eLon)}
+                              };
+                          }
+                      } else {
+                          zoomScheme = "auto";
+                          effectiveScheme = "xyz";
+                          try { if (metadata.containsKey("minzoom")) minZoom = Integer.parseInt(metadata.get("minzoom")); } catch (Exception ignored) {}
+                          try { if (metadata.containsKey("maxzoom")) maxZoom = Integer.parseInt(metadata.get("maxzoom")); } catch (Exception ignored) {}
+                          if (metadata.containsKey("bounds")) {
+                              String[] bp = metadata.get("bounds").split(",");
+                              if (bp.length == 4) {
+                                  try {
+                                      double w = Double.parseDouble(bp[0].trim());
+                                      double s = Double.parseDouble(bp[1].trim());
+                                      double e = Double.parseDouble(bp[2].trim());
+                                      double n = Double.parseDouble(bp[3].trim());
+                                      bounds = new double[][]{{s, w}, {n, e}};
+                                  } catch (Exception ignored) {}
+                              }
+                          }
+                          if (bounds == null) {
+                              try (Cursor c = db.rawQuery("SELECT zoom_level, tile_column, tile_row FROM tiles LIMIT 60", null)) {
+                                  double sLat = 90, nLat = -90, wLon = 180, eLon = -180;
+                                  while (c.moveToNext()) {
+                                      int gz = c.getInt(0);
+                                      long x = c.getLong(1);
+                                      long tmsY = c.getLong(2);
+                                      long y = (1L << gz) - 1L - tmsY;
+                                      wLon = Math.min(wLon, tileXToLon(x, gz));
+                                      eLon = Math.max(eLon, tileXToLon(x + 1, gz));
+                                      nLat = Math.max(nLat, tileYToLat(y, gz));
+                                      sLat = Math.min(sLat, tileYToLat(y + 1, gz));
+                                  }
+                                  if (nLat > sLat && eLon > wLon) {
+                                      bounds = new double[][]{
+                                              {Math.max(-85.05, sLat), Math.max(-180, wLon)},
+                                              {Math.min(85.05, nLat), Math.min(180, eLon)}
+                                      };
+                                  }
+                              } catch (Exception ignored) {}
+                          }
+                      }
+
+                      String mName = metadata.get("name");
+                      String iDesc = info.get("desc");
+                      name = (mName != null && !mName.isEmpty()) ? mName : (iDesc != null ? iDesc : "");
+                      attribution = metadata.getOrDefault("attribution", "");
+
+                      String fmt = metadata.getOrDefault("format", "").toLowerCase(Locale.ROOT);
+                      isVector = "pbf".equals(fmt) || "mvt".equals(fmt);
+                      if (!fmt.isEmpty()) {
+                          format = fmt;
+                      } else if ("image/jpeg".equals(sampleMime)) {
+                          format = "jpg";
+                      } else if ("image/webp".equals(sampleMime)) {
+                          format = "webp";
+                      } else {
+                          format = "png";
+                      }
+                  }
+
+                  void setZoomScheme(String scheme) {
+                      this.zoomScheme = (scheme != null && !scheme.isEmpty()) ? scheme : "auto";
+                      if ("sqlitedb".equals(archiveType) && ("rmaps".equals(this.zoomScheme) || "xyz".equals(this.zoomScheme))) {
+                          this.effectiveScheme = this.zoomScheme;
+                      }
+                  }
+
+                  private boolean hasObject(String tableName) {
+                      try (Cursor c = db.rawQuery("SELECT 1 FROM sqlite_master WHERE (type='table' OR type='view') AND lower(name)=? LIMIT 1", new String[]{tableName})) {
+                          return c.moveToFirst();
+                      } catch (Exception e) {
+                          return false;
+                      }
+                  }
+
+                  byte[] getTile(int z, int x, int y) {
+                      if (db == null || !db.isOpen()) return null;
+                      String sql;
+                      String[] args;
+                      if ("mbtiles".equals(archiveType)) {
+                          long tmsY = (1L << z) - 1L - y;
+                          sql = "SELECT tile_data FROM tiles WHERE zoom_level=? AND tile_column=? AND tile_row=? LIMIT 1";
+                          args = new String[]{String.valueOf(z), String.valueOf(x), String.valueOf(tmsY)};
+                      } else {
+                          int qz = "rmaps".equals(effectiveScheme) ? (17 - z) : z;
+                          sql = "SELECT " + blobCol + " FROM tiles WHERE x=? AND y=? AND z=? LIMIT 1";
+                          args = new String[]{String.valueOf(x), String.valueOf(y), String.valueOf(qz)};
+                      }
+                      try (Cursor c = db.rawQuery(sql, args)) {
+                          if (c.moveToFirst()) {
+                              return c.getBlob(0);
+                          }
+                      } catch (Exception ignored) {}
+                      return null;
+                  }
+
+                  synchronized void close() {
+                      if (db != null) {
+                          try { db.close(); } catch (Exception ignored) {}
+                          db = null;
+                      }
+                  }
+
+                  private static double tileXToLon(long x, int z) {
+                      return (x / Math.pow(2.0, z)) * 360.0 - 180.0;
+                  }
+
+                  private static double tileYToLat(long y, int z) {
+                      double n = Math.PI - (2.0 * Math.PI * y) / Math.pow(2.0, z);
+                      return (180.0 / Math.PI) * Math.atan(0.5 * (Math.exp(n) - Math.exp(-n)));
+                  }
+              }
+          }
+          EOF
+
           # Создаем MainActivity.java
           cat << 'EOF' > android/app/src/main/java/com/wikimapia/viewer/MainActivity.java
           package com.wikimapia.viewer;
@@ -296,6 +1393,7 @@ jobs:
           import android.webkit.WebResourceRequest;
           import android.webkit.WebResourceResponse;
           import android.webkit.WebSettings;
+          import android.webkit.WebView;
           import androidx.activity.OnBackPressedCallback;
           import androidx.activity.result.ActivityResultLauncher;
           import androidx.activity.result.contract.ActivityResultContracts;
@@ -305,6 +1403,7 @@ jobs:
           import androidx.core.view.WindowInsetsCompat;
           import androidx.core.view.WindowInsetsControllerCompat;
           import com.getcapacitor.BridgeActivity;
+          import com.getcapacitor.BridgeWebViewClient;
           import java.io.OutputStream;
           import java.nio.charset.StandardCharsets;
           import java.util.ArrayList;
@@ -318,6 +1417,7 @@ jobs:
               private PowerManager.WakeLock wakeLock;
               private long lastPermRequestTime = 0L;
               private byte[] pendingDownloadBytes;
+              private OfflineMapManager offlineMapManager;
 
               private final ActivityResultLauncher<Intent> saveFileLauncher =
                   registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -338,9 +1438,21 @@ jobs:
                       }
                   });
 
+              private final ActivityResultLauncher<Intent> pickOfflineMapLauncher =
+                  registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                      if (offlineMapManager == null) return;
+                      if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null && result.getData().getData() != null) {
+                          offlineMapManager.handlePickedUri(result.getData().getData());
+                      } else {
+                          offlineMapManager.notifyPickCancelled();
+                      }
+                  });
+
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
+
+                  offlineMapManager = new OfflineMapManager(this);
 
                   // Безопасные отступы от шторки, выреза камеры, нижней панели и клавиатуры (Android 15+)
                   View rootView = findViewById(android.R.id.content);
@@ -365,6 +1477,20 @@ jobs:
                   }
 
                   if (bridge != null && bridge.getWebView() != null) {
+                      offlineMapManager.setWebView(bridge.getWebView());
+
+                      // Перехватываем запросы офлайн-тайлов https://localhost/__offline_tiles__/...
+                      bridge.setWebViewClient(new BridgeWebViewClient(bridge) {
+                          @Override
+                          public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                              if (offlineMapManager != null) {
+                                  WebResourceResponse resp = offlineMapManager.interceptTileRequest(request);
+                                  if (resp != null) return resp;
+                              }
+                              return super.shouldInterceptRequest(view, request);
+                          }
+                      });
+
                       WebSettings webSettings = bridge.getWebView().getSettings();
                       webSettings.setDomStorageEnabled(true);
                       webSettings.setDatabaseEnabled(true);
@@ -526,6 +1652,43 @@ jobs:
                               });
                           }
 
+                          // --- ОФЛАЙН-АРХИВЫ КАРТ (.pmtiles / .mbtiles / .sqlitedb) ---
+                          @JavascriptInterface
+                          public void pickOfflineMapFile() {
+                              runOnUiThread(() -> {
+                                  try {
+                                      Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                                      intent.addCategory(Intent.CATEGORY_OPENABLE);
+                                      intent.setType("*/*");
+                                      intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                                      pickOfflineMapLauncher.launch(intent);
+                                  } catch (Exception e) {
+                                      if (offlineMapManager != null) {
+                                          offlineMapManager.notifyPickError("Не удалось открыть проводник: " + e.getMessage());
+                                      }
+                                  }
+                              });
+                          }
+
+                          @JavascriptInterface
+                          public String listOfflineMaps() {
+                              return offlineMapManager != null ? offlineMapManager.listOfflineMapsJson() : "[]";
+                          }
+
+                          @JavascriptInterface
+                          public void updateOfflineMap(String id, String jsonConfig) {
+                              if (offlineMapManager != null) {
+                                  offlineMapManager.updateOfflineMap(id, jsonConfig);
+                              }
+                          }
+
+                          @JavascriptInterface
+                          public void deleteOfflineMap(String id) {
+                              if (offlineMapManager != null) {
+                                  offlineMapManager.deleteOfflineMap(id);
+                              }
+                          }
+
                           @JavascriptInterface
                           public void saveDownloadedFile(String dataUrl, String fileName, String mimeType) {
                               if (dataUrl == null || dataUrl.isEmpty()) return;
@@ -581,6 +1744,10 @@ jobs:
                           swController.setServiceWorkerClient(new ServiceWorkerClient() {
                               @Override
                               public WebResourceResponse shouldInterceptRequest(WebResourceRequest request) {
+                                  if (offlineMapManager != null) {
+                                      WebResourceResponse resp = offlineMapManager.interceptTileRequest(request);
+                                      if (resp != null) return resp;
+                                  }
                                   if (bridge != null && bridge.getLocalServer() != null) {
                                       return bridge.getLocalServer().shouldInterceptRequest(request);
                                   }
@@ -699,6 +1866,9 @@ jobs:
               @Override
               public void onDestroy() {
                   super.onDestroy();
+                  if (offlineMapManager != null) {
+                      offlineMapManager.closeAll();
+                  }
                   try {
                       if (wakeLock != null && wakeLock.isHeld()) {
                           wakeLock.release();
