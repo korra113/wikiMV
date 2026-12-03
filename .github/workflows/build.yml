@@ -599,7 +599,7 @@ jobs:
                       ArchiveEntry entry = archives.get(id);
                       if (entry == null) return notFound();
 
-                      byte[] data = entry.getTile(z, x, y);
+                      byte[] data = entry.getTile(context, z, x, y);
                       if (data == null || data.length == 0) return notFound();
 
                       String mime = sniffImageMime(data);
@@ -711,7 +711,7 @@ jobs:
                   }
               }
 
-              private class ArchiveEntry {
+              private static class ArchiveEntry {
                   String id;
                   String name;
                   String fileName;
@@ -736,7 +736,7 @@ jobs:
                   volatile PmTilesArchive pmArchive;
                   volatile SqliteTileArchive sqArchive;
 
-                  synchronized void ensureOpened() throws IOException {
+                  synchronized void ensureOpened(Context context) throws IOException {
                       if ("pmtiles".equals(archiveType)) {
                           if (pmArchive == null && uriString != null) {
                               PmTilesArchive pm = new PmTilesArchive(context, Uri.parse(uriString));
@@ -752,9 +752,9 @@ jobs:
                       }
                   }
 
-                  byte[] getTile(int z, int x, int y) {
+                  byte[] getTile(Context context, int z, int x, int y) {
                       try {
-                          ensureOpened();
+                          ensureOpened(context);
                           if (pmArchive != null) return pmArchive.getTile(z, x, y);
                           if (sqArchive != null) return sqArchive.getTile(z, x, y);
                       } catch (Throwable ignored) {}
