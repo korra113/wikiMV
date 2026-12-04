@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'wm-shell-v119';
+const SHELL_CACHE = 'wm-shell-v120';
 const FALLBACK_CACHE = 'wm-fallback-v2';
 const TILES_CACHE = 'wm-tiles-v1';
 const MAX_CACHED_TILES = 15000;
@@ -43,6 +43,7 @@ const ASSETS_TO_CACHE = [
   'js/ui.js',
   'js/markers.js',
   'js/imageOverlay.js',
+  'js/offlineArchives.js',
   'js/vectorOverlays.js',
   'js/sharedMarkers.js',
   'js/geocaching.js',
@@ -266,7 +267,7 @@ self.addEventListener('fetch', (event) => {
   const url = req.url;
 
   // Пропускаем не-GET, blob/data/chrome-extension, Range-запросы (GeoTIFF / COG v2) и проверочные пинги карт
-  if (req.method !== 'GET' || !url.startsWith('http') || req.headers.has('range') || url.includes('_wmchk=')) {
+  if (req.method !== 'GET' || !url.startsWith('http') || req.headers.has('range') || url.includes('_wmchk=') || url.includes('/__offline_tiles__/')) {
     return;
   }
 
