@@ -45,7 +45,7 @@ jobs:
       # 2. Инициализация Capacitor и Android проекта
       - name: Setup Project and Capacitor
         run: |
-          echo '{"name": "wikimapia-app", "version": "1.35.0"}' > package.json
+          echo '{"name": "wikimapia-app", "version": "1.4.0"}' > package.json
           npm install @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7 @capacitor/app@^7 @capacitor/assets@^3
 
           mkdir -p assets
@@ -73,7 +73,7 @@ jobs:
           npx cap add android
           npx capacitor-assets generate --android --iconBackgroundColor "#111827"
 
-          # Прописываем версию 1.35 и versionCode 135
+          # Прописываем версию 1.4 и versionCode 140
           python3 - << 'EOF'
           import re
 
@@ -81,8 +81,8 @@ jobs:
           with open(path, "r", encoding="utf-8") as f:
               content = f.read()
 
-          content = re.sub(r'versionCode\s*=?\s*1\b', 'versionCode 135', content, count=1)
-          content = re.sub(r'versionName\s*=?\s*"1\.0"', 'versionName "1.35"', content, count=1)
+          content = re.sub(r'versionCode\s*=?\s*1\b', 'versionCode 140', content, count=1)
+          content = re.sub(r'versionName\s*=?\s*"1\.0"', 'versionName "1.4.0"', content, count=1)
 
           with open(path, "w", encoding="utf-8") as f:
               f.write(content)
@@ -1936,7 +1936,7 @@ jobs:
             --ks-pass pass:${{ secrets.KEYSTORE_PASSWORD }} \
             --key-pass pass:${{ secrets.KEY_PASSWORD }} \
             --ks-key-alias ${{ secrets.KEY_ALIAS }} \
-            --out app/build/outputs/apk/release/wikiMV_1.35.apk \
+            --out app/build/outputs/apk/release/wikiMV_1.4.0.apk \
             app/build/outputs/apk/release/aligned.apk
 
       # 5. Проверка манифеста и версии прямо в логах GitHub
@@ -1944,11 +1944,11 @@ jobs:
         run: |
           cd android
           BUILD_TOOLS=$(ls -d $ANDROID_HOME/build-tools/* | tail -n 1)
-          $BUILD_TOOLS/aapt dump badging app/build/outputs/apk/release/wikiMV_1.35.apk | grep -E "package: name|sdkVersion"
+          $BUILD_TOOLS/aapt dump badging app/build/outputs/apk/release/wikiMV_1.4.0.apk | grep -E "package: name|sdkVersion"
 
       # 6. Выгрузка готового APK
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: WikiMV_1.35
-          path: android/app/build/outputs/apk/release/wikiMV_1.35.apk
+          name: WikiMV_1.4.0
+          path: android/app/build/outputs/apk/release/wikiMV_1.4.0.apk
