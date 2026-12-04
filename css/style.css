@@ -3629,26 +3629,46 @@ body.sheet-open .hover-pill {
   max-height: 85vh;
 }
 
-/* 1. Фиксируем стабильный размер модального окна поиска */
+/* 1. Фиксируем стабильный размер модального окна поиска без сжатия верхней плашки */
 #modal-search {
-  align-items: flex-start; /* На смартфонах прижимаем к верхней части, чтобы клавиатура не дергала окно */
-  padding-top: calc(20px + env(safe-area-inset-top, 0px));
+  align-items: flex-start;
+  padding-top: calc(16px + env(safe-area-inset-top, 0px));
 }
 
 #modal-search .modal-box {
-  height: 80vh;
-  max-height: 620px;
-  min-height: 420px;
+  position: relative;
+  height: 82vh;
+  height: 82dvh;
+  max-height: 640px;
+  min-height: 220px;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
-/* 2. Область результатов занимает всё оставшееся пространство и скроллится внутри */
+/* Запрещаем сжатие шапки, поля ввода, вкладок, настроек и статусной панели */
+#modal-search .modal-header,
+#modal-search .search-input-wrap,
+#modal-search .search-tabs,
+#modal-search .search-inat-toolbar,
+#modal-search .search-status-bar,
+#modal-search .search-settings-panel,
+#modal-search .inat-autocomplete-wrap {
+  flex-shrink: 0;
+}
+
+/* 2. Область результатов занимает всё оставшееся место и корректно скроллится */
 #modal-search .search-results-list {
-  flex: 1 1 auto;
-  min-height: 180px;
-  max-height: none; /* Перебиваем ограничение max-height: 50vh */
+  flex: 1 1 0%;
+  min-height: 0;
+  max-height: none;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+#modal-search .search-result-item,
+#modal-search .inat-search-item {
+  flex-shrink: 0;
 }
 
 /* 3. Относительное позиционирование для поля ввода */
@@ -3660,16 +3680,32 @@ body.sheet-open .hover-pill {
   z-index: 10;
 }
 
-/* 4. Выпадающий список подсказок (Autocomplete) делаем АБСОЛЮТНЫМ в модальном окне поиска */
+.search-input-wrap .styled-input {
+  padding-right: 36px;
+}
+
+#search-input::-webkit-search-decoration,
+#search-input::-webkit-search-cancel-button,
+#search-input::-webkit-search-results-button,
+#search-input::-webkit-search-results-decoration {
+  -webkit-appearance: none;
+  appearance: none;
+  display: none;
+}
+
+#search-input::-ms-clear,
+#search-input::-ms-reveal {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+/* 4. Автодополнение располагается в потоке над результатами и не перекрывает вкладки */
 #modal-search .inat-autocomplete-wrap {
-  position: absolute;
-  top: 100%;
-  left: 0;
-  right: 0;
-  margin-top: 4px;
-  max-height: 220px;
-  z-index: 1000;
-  box-shadow: var(--shadow-float);
+  position: static;
+  margin: 0 0 8px;
+  max-height: 155px;
+  box-shadow: var(--shadow);
   background: var(--bg-primary);
   border: 1.5px solid var(--accent, #10b981);
   border-radius: var(--radius-sm, 8px);
@@ -3760,13 +3796,183 @@ body.sheet-open .hover-pill {
   contain: content;
 }
 
-/* Стили Поиска */
-.search-input-wrap {
-  position: relative;
+
+
+
+/* =========================================================================
+   КОНТЕКСТНОЕ МЕНЮ КАРТЫ (ПРАВЫЙ КЛИК / ЖЕСТЫ)
+   ========================================================================= */
+.map-ctx-menu {
+  position: fixed;
+  z-index: 2600;
+  width: 244px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: var(--bg-glass-strong);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-float);
+  padding: 5px;
+  color: var(--text-main);
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-y;
+  scrollbar-width: thin;
+  animation: qmBoxPop 0.12s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.capacitor-app .map-ctx-menu,
+.low-end .map-ctx-menu {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  background: var(--bg-primary) !important;
+}
+
+.map-ctx-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.map-ctx-sep {
+  height: 1px;
+  margin: 3px 6px;
+  background: var(--border);
+  opacity: 0.75;
+}
+
+.map-ctx-item {
   display: flex;
   align-items: center;
-  margin-bottom: 10px;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 9px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-main);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
 }
+
+.map-ctx-item:hover:not(.is-disabled),
+.map-ctx-item.is-open {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.map-ctx-item:active:not(.is-disabled) {
+  transform: scale(0.985);
+}
+
+.map-ctx-item.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.map-ctx-icon {
+  font-size: 15px;
+  line-height: 1;
+  width: 18px;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.map-ctx-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-ctx-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 6px rgba(16, 185, 129, 0.7);
+  flex-shrink: 0;
+}
+
+.map-ctx-chevron {
+  font-size: 10px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 0.15s ease;
+}
+
+.map-ctx-item.is-open .map-ctx-chevron {
+  transform: rotate(90deg);
+  color: var(--accent);
+}
+
+.map-ctx-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 2px 0 3px 12px;
+  padding: 3px 0 3px 8px;
+  border-left: 2px solid var(--border-strong);
+}
+
+.map-ctx-subitem {
+  padding: 6px 8px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+@media (max-width: 799px) {
+  .map-ctx-menu {
+    width: 260px;
+  }
+  .map-ctx-item {
+    padding: 9px 10px;
+    font-size: 13px;
+  }
+  .map-ctx-subitem {
+    padding: 8px 9px;
+    font-size: 12.5px;
+  }
+}
+
+body.wm-ui-hidden .map-ctx-menu,
+body.sheet-open .map-ctx-menu {
+  display: none !important;
+}
+
+[data-theme="night-vision"] .map-ctx-menu {
+  background: rgba(18, 3, 3, 0.96) !important;
+  border-color: #5c0f0f !important;
+  color: #f87171 !important;
+}
+
+[data-theme="night-vision"] .map-ctx-item:hover:not(.is-disabled),
+[data-theme="night-vision"] .map-ctx-item.is-open {
+  background: rgba(239, 68, 68, 0.18) !important;
+  color: #ef4444 !important;
+}
+
+[data-theme="night-vision"] .map-ctx-dot {
+  background: #ef4444;
+  box-shadow: 0 0 6px rgba(239, 68, 68, 0.8);
+}
+
+
+
+
+
+
+
+
 .search-clear-btn {
   position: absolute;
   right: 10px;
@@ -3780,6 +3986,9 @@ body.sheet-open .hover-pill {
 .search-tabs {
   display: flex;
   gap: 6px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   margin-bottom: 10px;
   border-bottom: 1px solid var(--border);
   padding-bottom: 8px;
@@ -3788,8 +3997,163 @@ body.sheet-open .hover-pill {
   scrollbar-width: none;
   -webkit-overflow-scrolling: touch;
   touch-action: pan-x;
-  scroll-behavior: smooth;
+  overscroll-behavior-x: contain;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
   flex-wrap: nowrap;
+  flex-shrink: 0;
+  min-height: 38px;
+  align-items: center;
+}
+
+.search-tabs.is-dragging {
+  cursor: grabbing;
+}
+
+.search-tabs.is-dragging .search-tab-btn {
+  pointer-events: none;
+}
+
+#btn-search-settings.active {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* Панель настроек поиска внутри модального окна */
+.search-settings-panel {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  max-height: 46vh;
+  overflow-y: auto;
+  font-size: 12px;
+}
+
+.search-settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-weight: 700;
+  color: var(--text-main);
+  margin-bottom: 8px;
+}
+
+.search-settings-sources-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.search-src-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  user-select: none;
+}
+
+.search-src-toggle input {
+  accent-color: var(--accent);
+  margin: 0;
+  flex-shrink: 0;
+}
+
+.search-src-toggle span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-settings-params-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+@media (max-width: 440px) {
+  .search-settings-params-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+.search-geoapify-key-box {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+}
+
+/* История поиска */
+.search-history-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 4px 0;
+}
+
+.search-history-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.search-history-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.search-history-chip {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  color: var(--text-main);
+  border-radius: 14px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.search-history-chip:hover {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+/* Бейджи новых источников */
+.search-badge-photon { background: #fef3c7; color: #b45309; }
+.search-badge-geonames { background: #e0e7ff; color: #3730a3; }
+.search-badge-wiki { background: #f1f5f9; color: #334155; }
+.search-badge-geoapify { background: #fae8ff; color: #86198f; }
+.search-badge-saved { background: #ccfbf1; color: #0f766e; }
+
+[data-theme="dark"] .search-badge-photon { background: #451a03; color: #fcd34d; }
+[data-theme="dark"] .search-badge-geonames { background: #1e1b4b; color: #a5b4fc; }
+[data-theme="dark"] .search-badge-wiki { background: #1e293b; color: #cbd5e1; }
+[data-theme="dark"] .search-badge-geoapify { background: #4a044e; color: #f0abfc; }
+[data-theme="dark"] .search-badge-saved { background: #042f2e; color: #5eead4; }
+
+[data-theme="night-vision"] .search-settings-panel,
+[data-theme="night-vision"] .search-src-toggle,
+[data-theme="night-vision"] .search-history-chip {
+  background: #120303;
+  border-color: #3b0707;
+  color: #f87171;
 }
 
 .search-tab-btn {
@@ -3804,6 +4168,7 @@ body.sheet-open .hover-pill {
   flex-shrink: 0;
   white-space: nowrap;
   user-select: none;
+  touch-action: pan-x;
   transition: background 0.15s ease, color 0.15s ease, transform 0.1s ease;
 }
 .search-tab-btn:active {
@@ -18925,6 +19290,315 @@ body.wm-ui-hidden #gps-dist-fixed-badge {
   color: #f87171 !important;
 }
 
+
+
+/* =========================================================================
+   ВКЛАДКИ ИМПОРТА И ТАЙЛОВЫЕ НАЛОЖЕНИЯ КАРТ (IMAGE OVERLAYS)
+   ========================================================================= */
+.ov-import-tabs {
+  display: flex;
+  gap: 6px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+  align-items: center;
+}
+.ov-import-tabs::-webkit-scrollbar {
+  display: none;
+}
+.ov-import-tabs.is-dragging {
+  cursor: grabbing;
+}
+.ov-import-tabs.is-dragging .ov-import-tab {
+  pointer-events: none;
+}
+
+.ov-import-tab {
+  flex: 1 0 auto;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 7px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: pan-x;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.map-ctx-zoom {
+  padding: 3px 9px 5px;
+  margin-bottom: 3px;
+  border-bottom: 1px solid var(--border);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.ov-import-tab:hover {
+  color: var(--text-main);
+  border-color: var(--border-strong);
+}
+.ov-import-tab.active {
+  background: var(--accent-bg);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.ov-mode-cards {
+  gap: 8px;
+}
+
+.ov-tiled-options-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.ov-file-meta-badge,
+.ov-kml-multi-status {
+  margin-top: 6px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  background: var(--accent-bg);
+  color: var(--accent);
+  border: 1px solid var(--border);
+  line-height: 1.35;
+}
+
+.wm-tiled-overlay-wrap {
+  pointer-events: none !important;
+}
+
+.wm-tiled-rot-wrap {
+  position: absolute;
+  inset: 0;
+  transform-origin: 50% 50%;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.wm-tiled-overview-img,
+.wm-tiled-tile-img {
+  position: absolute;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+[data-theme="night-vision"] .ov-import-tab.active {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: #ef4444;
+  color: #ef4444;
+}
+#modal-offline-archive-edit {
+  z-index: 3100 !important;
+}
+
+[data-theme="night-vision"] .leaflet-pane[class*="wm-offline-pane-"] {
+  filter: url(#wm-night-vision-filter) !important;
+}
+
+/* =========================================================================
+   ПАНЕЛЬ ЖИВОЙ НАСТРОЙКИ ОФЛАЙН-АРХИВОВ (.pmtiles / .mbtiles / .sqlitedb)
+   ========================================================================= */
+.off-archive-hud {
+  gap: 6px;
+}
+
+.off-archive-hud.collapsed .ov-hud-header {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.off-archive-hud.collapsed .off-hud-body {
+  display: none !important;
+}
+
+.off-hud-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.off-hud-grid-2 {
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 8px;
+  align-items: end;
+}
+
+.off-hud-overlay-opts {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.off-hud-input,
+.off-hud-select,
+.off-hud-select-inline {
+  padding: 5px 8px !important;
+  font-size: 12px !important;
+  height: 30px;
+}
+
+.off-hud-inline-row {
+  flex-direction: row !important;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.off-hud-select-inline {
+  width: auto !important;
+  max-width: 62%;
+}
+
+.ov-icon-btn.off {
+  opacity: 0.6;
+}
+
+[data-theme="night-vision"] .off-archive-hud {
+  background: rgba(18, 3, 3, 0.96) !important;
+  border-color: #ef4444 !important;
+}
+body.wm-ui-hidden .overlay-hud {
+  display: none !important;
+}
+/* === Расширение HUD высоты по тени (режим ручного ввода) === */
+.sh-mode-segmented {
+  display: flex;
+  gap: 4px;
+  padding: 3px;
+  margin-bottom: 8px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.sh-mode-btn {
+  flex: 1;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.sh-mode-btn.active {
+  background: var(--accent, #0284c7);
+  color: #ffffff;
+}
+
+.sh-manual-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+  padding: 7px 9px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.sh-manual-bar[hidden] {
+  display: none !important;
+}
+
+.sh-manual-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.sh-manual-lbl {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-main);
+  white-space: nowrap;
+}
+
+.sh-len-input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px !important;
+  font-size: 13px !important;
+  font-weight: 700;
+}
+
+.sh-len-unit {
+  width: auto !important;
+  padding: 5px 8px !important;
+  font-size: 12px !important;
+}
+
+.sh-loc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sh-loc-status {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sh-loc-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.sh-loc-btn {
+  padding: 3px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  color: var(--text-main);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sh-loc-btn:hover {
+  border-color: var(--accent, #0284c7);
+}
 /* =========================================================================
    НОЧНАЯ ТЕМА ДЛЯ МОДУЛЯ ТРЕКОВ
    ========================================================================= */
