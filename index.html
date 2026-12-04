@@ -328,29 +328,117 @@
     <div class="modal-box modal-box-large">
       <div class="modal-header">
         <h3>🔍 Поиск мест и объектов</h3>
-        <button class="modal-close-x" id="search-x">✕</button>
+        <div class="modal-header-actions">
+          <button type="button" id="btn-search-settings" class="icon-btn-sm" title="Настройки источников поиска">⚙️</button>
+          <button class="modal-close-x" id="search-x">✕</button>
+        </div>
       </div>
+
       <div class="search-input-wrap">
-        <input type="search" id="search-input" name="wm-q" class="styled-input"
-           placeholder="Название места или ID Wikimapia…"
+        <input type="text" inputmode="search" id="search-input" name="wm-q" class="styled-input"
+           placeholder="Название места, адрес или ID Wikimapia…"
            autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"
            enterkeyhint="search" aria-label="Поиск">
-        <button id="search-clear-btn" class="search-clear-btn" hidden>✕</button>
+        <button type="button" id="search-clear-btn" class="search-clear-btn" title="Очистить поиск" hidden>✕</button>
       </div>
+
       <div class="search-tabs">
         <button class="search-tab-btn active" data-source="all">Все</button>
         <button class="search-tab-btn" data-source="inat">🌿 iNaturalist</button>
         <button class="search-tab-btn" data-source="wm">Wikimapia</button>
-        <button class="search-tab-btn" data-source="osm">Геокодер (OSM)</button>
+        <button class="search-tab-btn" data-source="osm">OSM</button>
+        <button class="search-tab-btn" data-source="photon">⚡ Photon</button>
+        <button class="search-tab-btn" data-source="geonames">⛰️ GeoNames</button>
+        <button class="search-tab-btn" data-source="wiki">📖 Википедия</button>
+        <button class="search-tab-btn" data-source="geoapify" id="search-tab-geoapify" hidden>📍 Geoapify</button>
         <button class="search-tab-btn" data-source="tags">Теги</button>
       </div>
 
-      <!-- Всплывающий список вариантов автодополнения в основном поиске (Taxa Autocomplete) -->
+      <!-- Панель настроек поиска (сворачиваемая) -->
+      <div id="search-settings-panel" class="search-settings-panel" hidden>
+        <div class="search-settings-head">
+          <span>⚙️ Источники во вкладке «Все» и параметры</span>
+          <button type="button" id="btn-search-settings-close" class="btn-link" style="font-size: 11.5px;">Готово</button>
+        </div>
+
+        <div class="search-settings-sources-grid">
+          <label class="search-src-toggle"><input type="checkbox" class="js-search-src-chk" data-src="cache" checked><span>💾 Кэш и сохр. точки</span></label>
+          <label class="search-src-toggle"><input type="checkbox" class="js-search-src-chk" data-src="wm" checked><span>🌐 Wikimapia</span></label>
+          <label class="search-src-toggle"><input type="checkbox" class="js-search-src-chk" data-src="osm" checked><span>🌍 Геокодер OSM</span></label>
+          <label class="search-src-toggle"><input type="checkbox" class="js-search-src-chk" data-src="photon" checked><span>⚡ Photon (быстрый)</span></label>
+          <label class="search-src-toggle"><input type="checkbox" class="js-search-src-chk" data-src="geonames" checked><span>⛰️ Open-Meteo (горы/сёла)</span></label>
+          <label class="search-src-toggle"><input type="checkbox" class="js-search-src-chk" data-src="wiki" checked><span>📖 Википедия (гео)</span></label>
+          <label class="search-src-toggle"><input type="checkbox" class="js-search-src-chk" data-src="inat" checked><span>🌿 iNaturalist</span></label>
+          <label class="search-src-toggle"><input type="checkbox" class="js-search-src-chk" data-src="geoapify" checked><span>📍 Geoapify (по ключу)</span></label>
+        </div>
+
+        <div class="search-settings-params-grid">
+          <div class="form-group" style="margin: 0;">
+            <label for="search-pref-scope">Приоритет области:</label>
+            <select id="search-pref-scope" class="styled-select" style="padding: 5px 8px; font-size: 11.5px;">
+              <option value="near" selected>🎯 Рядом с экраном</option>
+              <option value="global">🌍 По всему миру</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin: 0;">
+            <label for="search-pref-sort">Сортировка в «Все»:</label>
+            <select id="search-pref-sort" class="styled-select" style="padding: 5px 8px; font-size: 11.5px;">
+              <option value="sources" selected>📋 По источникам</option>
+              <option value="distance">📏 Ближайшие сверху</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin: 0;">
+            <label for="search-pref-limit">Лимит на источник:</label>
+            <select id="search-pref-limit" class="styled-select" style="padding: 5px 8px; font-size: 11.5px;">
+              <option value="5">До 5</option>
+              <option value="8" selected>До 8</option>
+              <option value="12">До 12</option>
+              <option value="20">До 20</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="toggles-list" style="gap: 7px; margin-top: 8px;">
+          <label class="toggle-item" style="font-size: 12px;">
+            <span>Показывать расстояние от центра карты</span>
+            <input type="checkbox" id="search-pref-show-dist" checked>
+            <span class="toggle-switch"></span>
+          </label>
+          <label class="toggle-item" style="font-size: 12px;">
+            <span>Автоподсказки видов iNat во вкладке «Все»</span>
+            <input type="checkbox" id="search-pref-inat-ac">
+            <span class="toggle-switch"></span>
+          </label>
+          <label class="toggle-item" style="font-size: 12px;">
+            <span>Сохранять историю последних запросов</span>
+            <input type="checkbox" id="search-pref-history-on" checked>
+            <span class="toggle-switch"></span>
+          </label>
+        </div>
+
+        <div class="search-geoapify-key-box">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <label for="search-pref-geoapify-key" style="font-size: 11px; font-weight: 700; color: var(--text-muted); margin: 0;">🔑 API-ключ Geoapify (3000/день бесплатно):</label>
+            <a href="https://myprojects.geoapify.com/" target="_blank" rel="noopener noreferrer" class="link-colored" style="font-size: 10.5px;">Получить ключ ↗</a>
+          </div>
+          <div style="display: flex; gap: 6px;">
+            <input type="password" id="search-pref-geoapify-key" class="styled-input" style="padding: 5px 8px; font-size: 11.5px;" placeholder="Вставьте ключ Geoapify…" autocomplete="off">
+            <button type="button" id="btn-search-geoapify-clear" class="btn btn-secondary" style="padding: 5px 8px; font-size: 11px;" hidden>✕</button>
+          </div>
+        </div>
+
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px; padding-top: 6px; border-top: 1px dashed var(--border);">
+          <button type="button" id="btn-search-history-clear" class="btn-link" style="font-size: 11px; color: var(--danger);">🗑️ Очистить историю</button>
+          <button type="button" id="btn-search-prefs-reset" class="btn-link" style="font-size: 11px;">↺ Сбросить настройки</button>
+        </div>
+      </div>
+
+      <!-- Список автодополнения (Taxa Autocomplete) в потоке — не перекрывает вкладки -->
       <div id="search-autocomplete-wrap" class="inat-autocomplete-wrap" hidden>
         <div id="search-autocomplete-list" class="inat-autocomplete-list"></div>
       </div>
 
-      <!-- Панель управления поиском iNaturalist (тип поиска и кнопка Показать на карте) -->
+      <!-- Панель управления поиском iNaturalist -->
       <div id="search-inat-toolbar" class="search-inat-toolbar" hidden>
         <div class="inat-search-type-segmented" id="search-inat-type-segmented">
           <button type="button" class="inat-search-type-btn" data-type="screen">На экране</button>
@@ -538,6 +626,10 @@
         <button type="button" id="save-coord-submit" class="btn btn-primary">Сохранить</button>
       </div>
     </div>
+  </div>
+  <!-- Контекстное меню карты (ПКМ / жесты) -->
+  <div id="map-context-menu" class="map-ctx-menu" role="menu" hidden>
+    <div id="map-ctx-list" class="map-ctx-list"></div>
   </div>
 
   <div id="quick-pie-overlay" class="quick-pie-overlay" hidden>
@@ -2838,6 +2930,65 @@
               </div>
             </details>
 
+            <!-- Контекстное меню (ПКМ / жесты) -->
+            <details class="spoiler sub-spoiler" id="spoiler-context-menu">
+              <summary class="spoiler-title sub-spoiler-title">
+                <span>🖱️ Контекстное меню карты (ПКМ)</span>
+                <span class="chevron">▼</span>
+              </summary>
+              <div class="spoiler-body toggles-list">
+                <label class="toggle-item">
+                  <div>
+                    <span style="font-weight:600; display:block;">Включить контекстное меню</span>
+                    <small class="hint-text">Компактный список основных инструментов карты. По умолчанию включено на ПК и выключено на телефоне</small>
+                  </div>
+                  <input type="checkbox" id="toggle-cm-enabled">
+                  <span class="toggle-switch"></span>
+                </label>
+
+                <div id="context-menu-settings-sub" hidden>
+                  <hr class="style-divider" style="margin: 8px 0;">
+                  <div style="font-size: 12.5px; font-weight: 700; color: var(--text-muted); margin-bottom: 6px;">Способы вызова:</div>
+
+                  <label class="toggle-item">
+                    <div>
+                      <span style="font-weight:600; display:block;">🖱️ Правый клик мыши (ПК)</span>
+                      <small class="hint-text">Если включено, на правый клик открывается это меню вместо быстрого меню</small>
+                    </div>
+                    <input type="checkbox" id="toggle-cm-trigger-rightclick" checked>
+                    <span class="toggle-switch"></span>
+                  </label>
+
+                  <label class="toggle-item">
+                    <div>
+                      <span style="font-weight:600; display:block;">✌️ Касание двумя пальцами (телефон)</span>
+                      <small class="hint-text">Короткое одновременное нажатие двумя пальцами на пустое место карты</small>
+                    </div>
+                    <input type="checkbox" id="toggle-cm-trigger-twofinger" checked>
+                    <span class="toggle-switch"></span>
+                  </label>
+
+                  <label class="toggle-item">
+                    <div>
+                      <span style="font-weight:600; display:block;">👆 Долгий тап по карте (телефон)</span>
+                      <small class="hint-text">Удержание одного пальца на карте (перехватывает удержание у быстрого меню)</small>
+                    </div>
+                    <input type="checkbox" id="toggle-cm-trigger-longpress">
+                    <span class="toggle-switch"></span>
+                  </label>
+
+                  <label class="toggle-item">
+                    <div>
+                      <span style="font-weight:600; display:block;">👆👆 Двойной тап по карте (телефон)</span>
+                      <small class="hint-text">Два быстрых нажатия одним пальцем по карте</small>
+                    </div>
+                    <input type="checkbox" id="toggle-cm-trigger-doubletap">
+                    <span class="toggle-switch"></span>
+                  </label>
+                </div>
+              </div>
+            </details>
+
             <!-- Информационные оверлеи: Панель инфо и круг дальности -->
             <details class="spoiler sub-spoiler">
               <summary class="spoiler-title sub-spoiler-title">
@@ -3402,7 +3553,7 @@
       </div>
       <div class="modal-actions" style="justify-content: space-between; align-items: center;">
         <span style="display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: var(--bg-secondary); border: 1px solid var(--border); color: var(--text-muted); font-size: 11.5px; font-weight: 600; white-space: nowrap;">
-          Версия 1.35
+          Версия 1.4.0
         </span>
         <div style="display: flex; gap: 8px;">
           <button id="modal-cancel" class="btn btn-secondary">Закрыть</button>
@@ -4022,16 +4173,43 @@
       <button id="sh-btn-close" class="sh-hud-btn close" title="Закрыть">✕</button>
     </div>
 
-    <!-- ДОБАВЛЕНА ПОДСКАЗКА: -->
-    <div class="sh-date-subhint">📅 Выставите примерную или точную дату спутникового снимка:</div>
+    <!-- Переключатель режима: по карте (спутник) или ручной ввод замера в поле -->
+    <div class="sh-mode-segmented" id="sh-mode-segmented">
+      <button type="button" class="sh-mode-btn active" data-mode="map">🗺️ По карте (A→B)</button>
+      <button type="button" class="sh-mode-btn" data-mode="manual">📏 Ввод длины (в поле)</button>
+    </div>
 
-    <!-- Регулятор времени снимка -->
+    <!-- Блок ручного ввода измеренной тени -->
+    <div id="sh-manual-bar" class="sh-manual-bar" hidden>
+      <div class="sh-manual-row">
+        <label for="sh-len-input" class="sh-manual-lbl">Тень:</label>
+        <input type="text" id="sh-len-input" inputmode="decimal" class="styled-input sh-len-input" placeholder="Напр. 12.5" autocomplete="off">
+        <select id="sh-len-unit" class="styled-select sh-len-unit" title="Единица измерения">
+          <option value="m" selected>м</option>
+          <option value="steps">шаги</option>
+        </select>
+        <button type="button" id="sh-btn-len-clear" class="sh-hud-btn" title="Очистить длину" hidden>✕</button>
+      </div>
+
+      <div class="sh-loc-row">
+        <span id="sh-loc-status" class="sh-loc-status">📍 По центру экрана</span>
+        <div class="sh-loc-actions">
+          <button type="button" id="sh-btn-loc-pin" class="sh-loc-btn" title="Поставить точку объекта в центр экрана">🎯 Сюда</button>
+          <button type="button" id="sh-btn-loc-gps" class="sh-loc-btn" title="Использовать мои координаты GPS">🛰️ GPS</button>
+          <button type="button" id="sh-btn-loc-unpin" class="sh-loc-btn" title="Сбросить точку на карте" hidden>✕</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="sh-date-subhint" class="sh-date-subhint">📅 Выставите примерную или точную дату спутникового снимка:</div>
+
+    <!-- Регулятор времени -->
     <div class="sh-time-bar">
       <button id="sh-btn-time-minus1h" class="sh-time-step" title="На 1 час назад">−1ч</button>
-      <input type="datetime-local" id="sh-datetime-input" class="sh-datetime-input" title="Время съёмки спутникового снимка">
+      <input type="datetime-local" id="sh-datetime-input" class="sh-datetime-input" title="Дата и время положения Солнца">
       <button id="sh-btn-time-plus1h" class="sh-time-step" title="На 1 час вперед">+1ч</button>
       <button id="sh-btn-time-now" class="sh-time-now" title="Установить текущее время">Сейчас</button>
-      <button id="sh-btn-clear" class="sh-hud-btn" title="Сбросить точки">↺ Сброс</button>
+      <button id="sh-btn-clear" class="sh-hud-btn" title="Сбросить">↺ Сброс</button>
     </div>
 
     <div id="sh-hud-hint" class="sh-hud-hint">Укажите основание объекта (A)</div>
@@ -4144,12 +4322,30 @@
   </div>
 
   <!-- Режим наложения -->
-  <div class="ov-hud-row" style="display:flex; justify-content:space-between; align-items:center;">
-    <label for="ov-hud-blend" style="margin:0;">Смешивание:</label>
-    <select id="ov-hud-blend" class="styled-select" style="width: auto; padding: 4px 8px; font-size: 12px;">
-      <option value="normal">Обычный</option>
-      <option value="multiply">Умножение (без белого фона)</option>
-      <option value="screen">Осветление (Screen)</option>
+  <div class="ov-hud-row" style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+    <label for="ov-hud-blend" style="margin:0; white-space:nowrap;">Смешивание:</label>
+    <select id="ov-hud-blend" class="styled-select" style="width: auto; max-width: 230px; padding: 4px 8px; font-size: 12px;">
+      <optgroup label="Основные">
+        <option value="normal" selected>Обычный (Normal)</option>
+        <option value="multiply">Умножение — без белого фона (Multiply)</option>
+        <option value="screen">Осветление — без чёрного фона (Screen)</option>
+        <option value="overlay">Перекрытие — контраст (Overlay)</option>
+      </optgroup>
+      <optgroup label="Выборочная замена (линии и фон)">
+        <option value="darken">Замена тёмным — только тёмные линии (Darken)</option>
+        <option value="lighten">Замена светлым — только светлые детали (Lighten)</option>
+        <option value="color-burn">Затемнение основы — глубокие контуры (Color Burn)</option>
+        <option value="color-dodge">Осветление основы — свечение (Color Dodge)</option>
+        <option value="soft-light">Мягкий свет (Soft Light)</option>
+        <option value="hard-light">Жёсткий свет (Hard Light)</option>
+      </optgroup>
+
+      <optgroup label="Сравнение карт (поиск отличий)">
+        <option value="difference">Разница — отличия яркие (Difference)</option>
+        <option value="exclusion">Исключение — мягкое сравнение (Exclusion)</option>
+        <option value="luminosity">Светимость — перенос рельефа/теней (Luminosity)</option>            
+      </optgroup>
+
     </select>
   </div>
 
@@ -4203,47 +4399,220 @@
 
 <!-- МОДАЛЬНОЕ ОКНО: ДОБАВЛЕНИЕ СЛОЯ КАРТЫ -->
 <div id="modal-add-overlay" class="modal-overlay">
-  <div class="modal-box">
+  <div class="modal-box modal-box-large">
     <div class="modal-header">
       <h3>➕ Добавить слой-карту</h3>
-      <button class="modal-close-x" id="ov-modal-x">✕</button>
-    </div>
-    <p class="modal-desc">Загрузите снимок (JPG/PNG/WebP до 25 МБ). При необходимости укажите KML-файл с готовой геопривязкой.</p>
-
-    <div class="form-group">
-      <label for="ov-input-name">Название слоя:</label>
-      <input type="text" id="ov-input-name" class="styled-input" placeholder="Например: План 1910 года">
+      <button type="button" class="modal-close-x" id="ov-modal-x">✕</button>
     </div>
 
-    <div class="form-group">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-        <label for="ov-input-file" style="margin:0;">Файл изображения (*.jpg, *.png, *.webp):</label>
-        <button type="button" id="ov-file-clear" class="btn-link" style="font-size:11px;" hidden>✕ Очистить</button>
+    <!-- Логические вкладки импорта (сюда в будущем легко добавится 3-я вкладка) -->
+    <div class="ov-import-tabs" id="ov-import-tabs" role="tablist">
+      <button type="button" class="ov-import-tab active" data-ov-tab="image" role="tab" aria-selected="true">
+        🖼️ Картинка (файл)
+      </button>
+      <button type="button" class="ov-import-tab" data-ov-tab="kml-tiles" role="tab" aria-selected="false">
+        🌐 KML-тайлы (ЭтоМесто)
+      </button>
+      <button type="button" class="ov-import-tab" data-ov-tab="offline-archive" role="tab" aria-selected="false">
+        📦 Офлайн-архив
+      </button>
+    </div>
+
+    <div class="modal-content-scroll" style="max-height: 62vh; padding-right: 4px;">
+      <!-- Общее название слоя -->
+      <div class="form-group">
+        <label for="ov-input-name">Название слоя:</label>
+        <input type="text" id="ov-input-name" class="styled-input" placeholder="Например: План 1910 года">
       </div>
-      <input type="file" id="ov-input-file" accept="image/*" class="styled-input">
-      <small class="hint-text">Лимит: до 25 МБ, макс. 4096×4096 px.</small>
+
+      <!-- ВКЛАДКА 1: ЛОКАЛЬНАЯ КАРТИНКА (ЦЕЛЬНАЯ ИЛИ С НАРЕЗКОЙ НА ТАЙЛЫ) -->
+      <div id="ov-tab-pane-image" class="ov-tab-pane">
+        <div class="form-group">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <label for="ov-input-file" style="margin:0;">Файл изображения (*.jpg, *.png, *.webp):</label>
+            <button type="button" id="ov-file-clear" class="btn-link" style="font-size:11px;" hidden>✕ Очистить</button>
+          </div>
+          <input type="file" id="ov-input-file" accept="image/*" class="styled-input">
+          <div id="ov-file-meta-info" class="ov-file-meta-badge" hidden></div>
+        </div>
+
+        <!-- Выбор режима наложения картинки -->
+        <div class="form-group">
+          <label>Режим наложения:</label>
+          <div class="work-modes-group ov-mode-cards">
+            <label class="mode-card">
+              <input type="radio" name="ov-image-mode" value="tiled" checked>
+              <div class="mode-card-content">
+                <div class="mode-card-header">
+                  <span class="mode-name">🧩 Крупная карта (нарезка на тайлы)</span>
+                  <span class="mode-badge badge-eco">Web Worker</span>
+                </div>
+                <p class="mode-desc">
+                  Автонарезка на тайлы в фоне (OffscreenCanvas + createImageBitmap). Для крупных планов до 16384×16384 px и 150 МБ — без зависаний и перерасхода памяти.
+                </p>
+              </div>
+            </label>
+
+            <label class="mode-card">
+              <input type="radio" name="ov-image-mode" value="single">
+              <div class="mode-card-content">
+                <div class="mode-card-header">
+                  <span class="mode-name">🖼️ Цельная картинка</span>
+                  <span class="mode-badge badge-mid">Быстрый старт</span>
+                </div>
+                <p class="mode-desc">
+                  Загрузка одним изображением без нарезки. Подходит для небольших схем до 4096×4096 px (до 25 МБ).
+                </p>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <!-- Параметры нарезки (видны только в режиме tiled) -->
+        <div id="ov-tiled-options-wrap" class="ov-tiled-options-grid">
+          <div class="form-group" style="margin:0;">
+            <label for="ov-tiled-size-select">Размер тайла:</label>
+            <select id="ov-tiled-size-select" class="styled-select">
+              <option value="512" selected>512×512 px (оптимально)</option>
+              <option value="256">256×256 px</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin:0;">
+            <label for="ov-tiled-format-select">Сжатие тайлов:</label>
+            <select id="ov-tiled-format-select" class="styled-select">
+              <option value="image/webp" selected>WebP (компактно + альфа)</option>
+              <option value="image/png">PNG (без потерь)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-top: 10px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <label for="ov-input-kml" style="margin:0;">Файл привязки KML (необязательно):</label>
+            <button type="button" id="ov-kml-clear" class="btn-link" style="font-size:11px;" hidden>✕ Очистить</button>
+          </div>
+          <input type="file" id="ov-input-kml" accept=".kml" class="styled-input">
+          <small class="hint-text" id="ov-kml-hint">Если выбран .kml (GroundOverlay), координаты и границы заполнятся автоматически.</small>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 4px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <label for="ov-input-coords" style="margin:0;">Координаты центра (Широта, Долгота):</label>
+            <button type="button" id="ov-btn-cur-center" class="btn-link" style="font-size:11px;">🎯 Центр экрана</button>
+          </div>
+          <input type="text" id="ov-input-coords" class="styled-input" placeholder="55.75124, 37.61842">
+        </div>
+
+        <!-- Прогресс-бар нарезки тайлов -->
+        <div class="progress-wrap" id="ov-slice-progress-wrap" hidden>
+          <div class="progress-track">
+            <div id="ov-slice-progress-bar" class="progress-fill"></div>
+          </div>
+          <div id="ov-slice-status" class="progress-status">Подготовка изображения…</div>
+        </div>
+      </div>
+
+      <!-- ВКЛАДКА 2: МНОГОТАЙЛОВЫЙ KML (ETOMESTO И ДР.) -->
+      <div id="ov-tab-pane-kml-tiles" class="ov-tab-pane" hidden>
+        <div class="guide-tip-box" style="margin-top: 0; margin-bottom: 12px;">
+          <div class="guide-tip-title">🌐 Онлайн-тайлы из KML</div>
+          <p>
+            Подходит для многотайловых файлов <code>.kml</code> (например, выгруженных с сайта ЭтоМесто), где на каждый фрагмент указана веб-ссылка <code>&lt;href&gt;</code>. Файл изображения выбирать не нужно.
+          </p>
+        </div>
+
+        <div class="form-group">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+            <label for="ov-input-kml-multi" style="margin:0;">Файл карты (*.kml):</label>
+            <button type="button" id="ov-kml-multi-clear" class="btn-link" style="font-size:11px;" hidden>✕ Очистить</button>
+          </div>
+          <input type="file" id="ov-input-kml-multi" accept=".kml" class="styled-input">
+        </div>
+
+        <div id="ov-kml-multi-status" class="ov-kml-multi-status" hidden></div>
+      </div>
+      <!-- ВКЛАДКА 3: ОФЛАЙН-АРХИВЫ (.pmtiles / .mbtiles / .sqlitedb) -->
+      <div id="ov-tab-pane-offline-archive" class="ov-tab-pane" hidden>
+        <div id="ov-offline-env-banner" class="guide-tip-box" style="margin-top: 0; margin-bottom: 10px;"></div>
+
+        <div class="form-group">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <label style="margin:0;">Файл карты (.pmtiles, .mbtiles, .sqlitedb):</label>
+            <button type="button" id="ov-offline-clear" class="btn-link" style="font-size:11px;" hidden>✕ Очистить</button>
+          </div>
+          <input type="file" id="ov-input-offline-file" accept=".pmtiles,.mbtiles,.sqlitedb,.sqlite,.db" style="display:none;">
+          <button type="button" id="ov-btn-pick-offline" class="btn btn-secondary" style="width:100%; padding:9px 12px; font-weight:600;">
+            📂 Выбрать файл (.pmtiles / .mbtiles / .sqlitedb)
+          </button>
+        </div>
+
+        <div id="ov-offline-warn" class="hint-text-warn" style="margin-bottom:10px; white-space:pre-line; line-height:1.45;" hidden></div>
+        <div id="ov-offline-meta" class="ov-file-meta-badge" style="margin-bottom:10px; line-height:1.45;" hidden></div>
+
+        <div id="ov-offline-zoom-scheme-wrap" class="form-group" hidden>
+          <label for="ov-offline-zoom-scheme">Схема зумов (.sqlitedb):</label>
+          <select id="ov-offline-zoom-scheme" class="styled-select">
+            <option value="auto" selected>⚡ Автоопределение (RMaps / XYZ)</option>
+            <option value="rmaps">RMaps / OsmAnd / SAS.Planet (17 − z)</option>
+            <option value="xyz">Стандартная (z = Google Zoom)</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="ov-offline-kind">Куда добавить карту:</label>
+          <select id="ov-offline-kind" class="styled-select">
+            <option value="overlay" selected>🧩 Слой наложения (поверх карты)</option>
+            <option value="base">🗺️ Базовая карта (подложка)</option>
+          </select>
+        </div>
+
+        <div id="ov-offline-overlay-opts">
+          <div class="style-row" style="margin-bottom:8px;">
+            <label for="ov-offline-opacity">Прозрачность: <b id="ov-offline-opacity-val">85%</b></label>
+            <input type="range" id="ov-offline-opacity" min="10" max="100" step="5" value="85" class="styled-range">
+          </div>
+          <div class="form-group" style="margin-bottom:4px;">
+            <label for="ov-offline-blend">Смешивание:</label>
+            <select id="ov-offline-blend" class="styled-select">
+              <optgroup label="Основные">
+                <option value="normal" selected>Обычный (Normal)</option>
+                <option value="multiply">Умножение — без белого фона (Multiply)</option>
+                <option value="screen">Осветление — без чёрного фона (Screen)</option>
+                <option value="overlay">Перекрытие — контраст (Overlay)</option>
+              </optgroup>
+              <optgroup label="Выборочная замена (линии и фон)">
+                <option value="darken">Замена тёмным — только тёмные линии (Darken)</option>
+                <option value="lighten">Замена светлым — только светлые детали (Lighten)</option>
+                <option value="color-burn">Затемнение основы — глубокие контуры (Color Burn)</option>
+                <option value="color-dodge">Осветление основы — свечение (Color Dodge)</option>
+                <option value="soft-light">Мягкий свет (Soft Light)</option>
+                <option value="hard-light">Жёсткий свет (Hard Light)</option>
+              </optgroup>
+
+              <optgroup label="Сравнение карт (поиск отличий)">
+                <option value="difference">Разница — отличия яркие (Difference)</option>
+                <option value="exclusion">Исключение — мягкое сравнение (Exclusion)</option>
+                <option value="luminosity">Светимость — перенос рельефа/теней (Luminosity)</option>            
+              </optgroup>
+
+            </select>
+          </div>
+        </div>
+
+        <div class="progress-wrap" id="ov-offline-progress-wrap" hidden>
+          <div class="progress-track">
+            <div id="ov-offline-progress-bar" class="progress-fill"></div>
+          </div>
+          <div id="ov-offline-progress-status" class="progress-status">Обработка файла…</div>
+        </div>
+      </div>
     </div>
 
-    <div class="form-group">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-        <label for="ov-input-kml" style="margin:0;">Файл привязки KML (необязательно):</label>
-        <button type="button" id="ov-kml-clear" class="btn-link" style="font-size:11px;" hidden>✕ Очистить</button>
-      </div>
-      <input type="file" id="ov-input-kml" accept=".kml" class="styled-input">
-      <small class="hint-text" id="ov-kml-hint">Если выбран .kml (GroundOverlay), координаты и границы заполнятся автоматически. Поддерживаются многотайловые KML с сайта ЭтоМесто.</small>
-    </div>
 
-    <div class="form-group">
-      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-        <label for="ov-input-coords" style="margin:0;">Координаты центра (Широта, Долгота):</label>
-        <button type="button" id="ov-btn-cur-center" class="btn-link" style="font-size:11px;">🎯 Центр экрана</button>
-      </div>
-      <input type="text" id="ov-input-coords" class="styled-input" placeholder="55.75124, 37.61842">
-    </div>
 
     <div class="modal-actions">
-      <button id="ov-btn-cancel" class="btn btn-secondary">Отмена</button>
-      <button id="ov-btn-submit" class="btn btn-primary">Поместить на карту</button>
+      <button type="button" id="ov-btn-cancel" class="btn btn-secondary">Отмена</button>
+      <button type="button" id="ov-btn-submit" class="btn btn-primary">Поместить на карту</button>
     </div>
   </div>
 </div>
@@ -4259,6 +4628,91 @@
     <div class="modal-actions" style="justify-content: space-between;">
       <button id="btn-open-add-overlay-modal" class="btn btn-primary">➕ Добавить карту</button>
       <button onclick="document.getElementById('modal-overlays-list').classList.remove('open')" class="btn btn-secondary">Закрыть</button>
+    </div>
+  </div>
+</div>
+
+<!-- МОДАЛЬНОЕ ОКНО: РЕДАКТИРОВАНИЕ ПАРАМЕТРОВ ОФЛАЙН-АРХИВА -->
+<div id="offline-archive-hud" class="overlay-hud off-archive-hud" hidden>
+  <div class="ov-hud-header">
+    <div class="ov-hud-title-wrap">
+      <span style="font-size: 18px;">📦</span>
+      <b id="off-hud-title" class="ov-hud-title">Офлайн-карта</b>
+    </div>
+    <div class="ov-hud-header-actions">
+      <button type="button" id="off-btn-toggle-vis" class="ov-icon-btn" title="Скрыть / показать слой">👁️</button>
+      <button type="button" id="off-btn-flyto" class="ov-icon-btn" title="Перейти к границам карты">🎯</button>
+      <button type="button" id="off-btn-reset" class="ov-icon-btn" title="Сбросить настройки">↺</button>
+      <button type="button" id="off-btn-delete" class="ov-icon-btn danger" title="Удалить архив">🗑️</button>
+      <button type="button" id="off-btn-min" class="ov-icon-btn" title="Свернуть / развернуть панель">▼</button>
+      <button type="button" id="off-btn-close" class="ov-icon-btn close" title="Закрыть панель">✕</button>
+    </div>
+  </div>
+
+  <div id="off-hud-body" class="off-hud-body">
+    <!-- Название и роль (подложка / оверлей) -->
+    <div class="off-hud-grid-2">
+      <div class="ov-hud-row">
+        <label for="off-hud-name">Название:</label>
+        <input type="text" id="off-hud-name" class="styled-input off-hud-input" maxlength="60" placeholder="Название карты">
+      </div>
+      <div class="ov-hud-row">
+        <label for="off-hud-kind">Режим карты:</label>
+        <select id="off-hud-kind" class="styled-select off-hud-select">
+          <option value="overlay">🧩 Слой поверх</option>
+          <option value="base">🗺️ Подложка</option>
+        </select>
+      </div>
+    </div>
+
+    <!-- Прозрачность и смешивание (только для режима «Слой поверх») -->
+    <div id="off-hud-overlay-opts" class="off-hud-overlay-opts">
+      <div class="ov-hud-row">
+        <label for="off-hud-opacity">Прозрачность: <b id="off-hud-opacity-val">85%</b></label>
+        <input type="range" id="off-hud-opacity" min="10" max="100" step="5" value="85" class="styled-range">
+      </div>
+
+      <div class="ov-hud-row off-hud-inline-row">
+        <label for="off-hud-blend" style="margin: 0;">Смешивание:</label>
+        <select id="off-hud-blend" class="styled-select off-hud-select-inline">
+          <optgroup label="Основные">
+            <option value="normal" selected>Обычный (Normal)</option>
+            <option value="multiply">Умножение — без белого фона (Multiply)</option>
+            <option value="screen">Осветление — без чёрного фона (Screen)</option>
+            <option value="overlay">Перекрытие — контраст (Overlay)</option>
+          </optgroup>
+          <optgroup label="Выборочная замена (линии и фон)">
+            <option value="darken">Замена тёмным — только тёмные линии (Darken)</option>
+            <option value="lighten">Замена светлым — только светлые детали (Lighten)</option>
+            <option value="color-burn">Затемнение основы — глубокие контуры (Color Burn)</option>
+            <option value="color-dodge">Осветление основы — свечение (Color Dodge)</option>
+            <option value="soft-light">Мягкий свет (Soft Light)</option>
+            <option value="hard-light">Жёсткий свет (Hard Light)</option>
+          </optgroup>
+
+          <optgroup label="Сравнение карт (поиск отличий)">
+            <option value="difference">Разница — отличия яркие (Difference)</option>
+            <option value="exclusion">Исключение — мягкое сравнение (Exclusion)</option>
+            <option value="luminosity">Светимость — перенос рельефа/теней (Luminosity)</option>            
+          </optgroup>
+
+        </select>
+      </div>
+    </div>
+
+    <!-- Схема зумов (только для .sqlitedb) -->
+    <div id="off-hud-zoom-scheme-wrap" class="ov-hud-row off-hud-inline-row" hidden>
+      <label for="off-hud-zoom-scheme" style="margin: 0;">Схема зумов:</label>
+      <select id="off-hud-zoom-scheme" class="styled-select off-hud-select-inline">
+        <option value="auto">⚡ Автоопределение</option>
+        <option value="rmaps">RMaps / OsmAnd (17 − z)</option>
+        <option value="xyz">Стандартная (XYZ)</option>
+      </select>
+    </div>
+
+    <div class="ov-hud-footer">
+      <span id="off-hud-meta-left">--</span>
+      <span id="off-hud-meta-right">--</span>
     </div>
   </div>
 </div>
@@ -10453,6 +10907,7 @@
   <script src="js/ui.js"></script>
   <script src="js/markers.js"></script> 
   <script src="js/imageOverlay.js"></script>
+  <script src="js/offlineArchives.js"></script>
   <script src="js/vectorOverlays.js"></script>
   <script src="js/sharedMarkers.js"></script>
   <script src="js/geocaching.js"></script>
