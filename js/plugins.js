@@ -342,6 +342,457 @@
     });
   }
   // =========================================================================
+  // УМНЫЙ РОУТЕР OVERPASS API И POSTPASS (АКТУАЛЬНЫЕ ЭНДПОИНТЫ 2026)
+  // =========================================================================
+  const OVERPASS_ENDPOINTS = [
+    {
+      id: 'private_coffee',
+      name: 'Private.coffee',
+      url: 'https://overpass.private.coffee/api/interpreter',
+      basePenaltyMs: 0
+    },
+    {
+      id: 'vk_maps',
+      name: 'VK Maps',
+      url: 'https://maps.vk.com/osm/tools/overpass/api/interpreter',
+      basePenaltyMs: 40
+    },
+    {
+      id: 'fossgis_de',
+      name: 'Overpass.de',
+      url: 'https://overpass-api.de/api/interpreter',
+      basePenaltyMs: 1200
+    }
+  ];
+
+  const POSTPASS_ENDPOINTS = [
+    {
+      id: 'geofabrik_postpass',
+      name: 'Geofabrik Postpass',
+      url: 'https://postpass.geofabrik.de/api/interpreter'
+    }
+  ];
+
+  const OSM_HEALTH_SS_KEY = 'wm_osm_endpoint_health_v1';
+  const OSM_PROBE_TTL_MS = 10 * 60 * 1000;
+  const osmHealthMap = new Map();
+  let activeOsmProbePromise = null;
+  let lastOsmFullProbeAt = 0;
+
+  (function restoreOsmHealth() {
+    try {
+      const raw = sessionStorage.getItem(OSM_HEALTH_SS_KEY);
+      if (!raw) return;
+      const obj = JSON.parse(raw);
+      const now = Date.now();
+      for (const [id, st] of Object.entries(obj || {})) {
+        if (!st) continue;
+        const lastTs = Math.max(st.lastOkAt || 0, st.lastFailAt || 0, st.probedAt || 0);
+        if ((now - lastTs) <= OSM_PROBE_TTL_MS) osmHealthMap.set(id, st);
+      }
+    } catch (e) {}
+  })();
+
+  function persistOsmHealth() {
+    try {
+      const out = {};
+      for (const [id, st] of osmHealthMap.entries()) out[id] = st;
+      sessionStorage.setItem(OSM_HEALTH_SS_KEY, JSON.stringify(out));
+    } catch (e) {}
+  }
+
+  function getOsmEndpointState(id) {
+    let st = osmHealthMap.get(id);
+    if (!st) {
+      st = {
+        ewmaMs: null,
+        lastLatencyMs: null,
+        lastOkAt: 0,
+        lastFailAt: 0,
+        failStreak: 0,
+        cooldownUntil: 0,
+        lastError: '',
+        probedAt: 0
+      };
+      osmHealthMap.set(id, st);
+    }
+    return st;
+  }
+
+  function recordOsmSuccess(id, latencyMs) {
+    const st = getOsmEndpointState(id);
+    const ms = Math.max(1, Math.round(latencyMs));
+    st.ewmaMs = st.ewmaMs == null ? ms : Math.round(st.ewmaMs * 0.65 + ms * 0.35);
+    st.lastLatencyMs = ms;
+    st.lastOkAt = Date.now();
+    st.probedAt = st.lastOkAt;
+    st.failStreak = 0;
+    st.cooldownUntil = 0;
+    st.lastError = '';
+    persistOsmHealth();
+  }
+
+  function recordOsmFailure(id, errMsg, cooldownMs) {
+    const st = getOsmEndpointState(id);
+    const now = Date.now();
+    st.failStreak = (st.failStreak || 0) + 1;
+    st.lastFailAt = now;
+    st.probedAt = now;
+    st.lastError = String(errMsg || 'Error').slice(0, 180);
+    st.cooldownUntil = now + (cooldownMs || 30000) * Math.min(4, st.failStreak);
+    persistOsmHealth();
+  }
+
+  function calcOverpassCooldown(status, text) {
+    const t = String(text || '');
+    if (status === 403 || status === 406) return 5 * 60 * 1000;
+    const waitMatch = t.match(/in\s+(\d+)\s*seconds?/i);
+    if (waitMatch) {
+      return Math.max(15000, Math.min(180000, (Number(waitMatch[1]) + 2) * 1000));
+    }
+    if (status === 429 || /rate_limit|too busy|currently at capacity/i.test(t)) return 45000;
+    return 30000;
+  }
+
+  function rankOverpassEndpoints(customList = null) {
+    const list = Array.isArray(customList) && customList.length
+      ? customList.map((u, i) => typeof u === 'string'
+          ? { id: `custom_${i}`, name: u, url: u, basePenaltyMs: i * 50 }
+          : u)
+      : OVERPASS_ENDPOINTS;
+
+    const now = Date.now();
+    const ready = [];
+    const cooling = [];
+
+    for (const ep of list) {
+      const st = getOsmEndpointState(ep.id || ep.url);
+      if (st.cooldownUntil > now) {
+        cooling.push({ ep, st });
+      } else {
+        const lat = st.ewmaMs != null ? st.ewmaMs : 600;
+        const stale = st.lastOkAt ? Math.min(400, (now - st.lastOkAt) / 1500) : 200;
+        const score = lat + (ep.basePenaltyMs || 0) + (st.failStreak || 0) * 1500 + stale;
+        ready.push({ ep, st, score });
+      }
+    }
+
+    ready.sort((a, b) => a.score - b.score);
+    cooling.sort((a, b) => a.st.cooldownUntil - b.st.cooldownUntil);
+    return [...ready.map(x => x.ep), ...cooling.map(x => x.ep)];
+  }
+
+  function getOverpassHealthSnapshot() {
+    const now = Date.now();
+    return rankOverpassEndpoints().map(ep => {
+      const st = getOsmEndpointState(ep.id);
+      return {
+        id: ep.id,
+        name: ep.name,
+        url: ep.url,
+        ok: st.lastOkAt > 0 && st.cooldownUntil <= now,
+        ewmaMs: st.ewmaMs,
+        lastLatencyMs: st.lastLatencyMs,
+        failStreak: st.failStreak,
+        cooldownSec: st.cooldownUntil > now ? Math.ceil((st.cooldownUntil - now) / 1000) : 0,
+        lastError: st.lastError
+      };
+    });
+  }
+
+  function raceWithSignal(promise, extSignal) {
+    if (!extSignal) return promise;
+    if (extSignal.aborted) return Promise.reject(new DOMException('Aborted', 'AbortError'));
+    return new Promise((resolve, reject) => {
+      const onAbort = () => reject(new DOMException('Aborted', 'AbortError'));
+      extSignal.addEventListener('abort', onAbort, { once: true });
+      promise.then(
+        (v) => { extSignal.removeEventListener('abort', onAbort); resolve(v); },
+        (e) => { extSignal.removeEventListener('abort', onAbort); reject(e); }
+      );
+    });
+  }
+
+  async function probeSingleOverpass(ep, timeoutMs = 3500) {
+    const ctl = new AbortController();
+    const tm = setTimeout(() => ctl.abort(), timeoutMs);
+    const t0 = performance.now();
+    try {
+      const resp = await fetch(ep.url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+        body: 'data=' + encodeURIComponent('[out:json][timeout:3];node(1);out ids;'),
+        signal: ctl.signal
+      });
+      const text = await resp.text();
+      if (!resp.ok) {
+        const err = new Error(`HTTP ${resp.status}`);
+        err._httpStatus = resp.status;
+        err._detail = text.slice(0, 200);
+        throw err;
+      }
+      const trimmed = text.trim();
+      if (!trimmed || trimmed.startsWith('<')) throw new Error('HTML/XML');
+      const data = JSON.parse(trimmed);
+      if (data && data.remark && /error|timed out|too busy|rate_limit|capacity/i.test(data.remark)) {
+        throw new Error(data.remark);
+      }
+      const dt = Math.round(performance.now() - t0);
+      recordOsmSuccess(ep.id, dt);
+      return { id: ep.id, name: ep.name, ok: true, latencyMs: dt };
+    } catch (e) {
+      const msg = e.name === 'AbortError' ? `Timeout >${timeoutMs}ms` : (e.message || 'Error');
+      recordOsmFailure(ep.id, msg, calcOverpassCooldown(e._httpStatus || 0, e._detail || msg));
+      return { id: ep.id, name: ep.name, ok: false, error: msg };
+    } finally {
+      clearTimeout(tm);
+    }
+  }
+
+  async function probeOverpassEndpoints({ force = false, waitAll = false, signal: extSignal = null } = {}) {
+    const now = Date.now();
+    if (!force && activeOsmProbePromise) {
+      return await raceWithSignal(activeOsmProbePromise, extSignal);
+    }
+    if (!force && (now - lastOsmFullProbeAt) < OSM_PROBE_TTL_MS && osmHealthMap.size > 0) {
+      return getOverpassHealthSnapshot();
+    }
+
+    lastOsmFullProbeAt = now;
+    const perServerPromises = OVERPASS_ENDPOINTS.map(ep => probeSingleOverpass(ep, 3500));
+    const allSettled = Promise.all(perServerPromises).then(() => {
+      activeOsmProbePromise = null;
+      const snap = getOverpassHealthSnapshot();
+      const alive = snap.filter(x => x.ok);
+      if (alive.length) {
+        addPluginLog('info', 'osm', 'probe', `Живые Overpass: ${alive.map(x => `${x.name} (${x.ewmaMs} мс)`).join(', ')}`);
+      } else {
+        addPluginLog('warn', 'osm', 'probe', 'Ни один публичный Overpass-сервер не ответил на проверку');
+      }
+      return snap;
+    });
+
+    if (waitAll) {
+      activeOsmProbePromise = allSettled;
+      return await raceWithSignal(allSettled, extSignal);
+    }
+
+    const firstFast = new Promise((resolve) => {
+      let settledCount = 0;
+      let resolved = false;
+      let graceTimer = null;
+      perServerPromises.forEach(p => {
+        p.then((res) => {
+          settledCount++;
+          if (res.ok && !resolved && !graceTimer) {
+            graceTimer = setTimeout(() => {
+              if (!resolved) { resolved = true; resolve(getOverpassHealthSnapshot()); }
+            }, 120);
+          }
+          if (settledCount === perServerPromises.length && !resolved) {
+            clearTimeout(graceTimer);
+            resolved = true;
+            resolve(getOverpassHealthSnapshot());
+          }
+        });
+      });
+    });
+
+    activeOsmProbePromise = allSettled;
+    return await raceWithSignal(firstFast, extSignal);
+  }
+
+  async function fetchPostpass(sql, opts = {}) {
+    const extSignal = opts.signal || null;
+    const pluginId = opts.pluginId || 'osm';
+    const timeoutMs = opts.timeoutMs || 20000;
+    const endpoints = Array.isArray(opts.endpoints) && opts.endpoints.length
+      ? opts.endpoints
+      : (opts.endpoint ? [{ id: 'custom_postpass', name: opts.endpoint, url: opts.endpoint }] : POSTPASS_ENDPOINTS);
+
+    const params = new URLSearchParams();
+    params.append('data', String(sql || '').trim());
+    if (opts.geojson === false) params.append('options[geojson]', 'false');
+    if (opts.collection === false) params.append('options[collection]', 'false');
+    const bodyStr = params.toString();
+
+    let lastErr = null;
+    for (const ep of endpoints) {
+      if (extSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const ctl = new AbortController();
+      const onExt = () => ctl.abort();
+      if (extSignal) extSignal.addEventListener('abort', onExt, { once: true });
+      const tm = setTimeout(() => ctl.abort(), timeoutMs);
+      const t0 = performance.now();
+
+      try {
+        const resp = await fetch(ep.url, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+            'Accept': 'application/json'
+          },
+          body: bodyStr,
+          signal: ctl.signal
+        });
+        const text = await resp.text();
+        if (!resp.ok) {
+          let detail = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 220);
+          try {
+            const j = JSON.parse(text);
+            if (j && j.error) detail = j.error;
+          } catch (e) {}
+          const err = new Error(`Postpass HTTP ${resp.status}${detail ? ': ' + detail : ''}`);
+          if (resp.status === 400) err._postpassFatal = true;
+          throw err;
+        }
+        const trimmed = text.trim();
+        if (!trimmed || trimmed.startsWith('<')) {
+          throw new Error('Postpass вернул HTML/XML вместо JSON');
+        }
+        const data = JSON.parse(trimmed);
+        if (data && data.error) {
+          const err = new Error(`Postpass SQL: ${data.error}`);
+          err._postpassFatal = true;
+          throw err;
+        }
+        const dt = Math.round(performance.now() - t0);
+        recordOsmSuccess(ep.id || ep.url, dt);
+        addPluginLog('ok', pluginId, 'postpass', `${ep.name || ep.url} ответил за ${dt} мс`);
+        return data;
+      } catch (e) {
+        if (extSignal?.aborted) throw e;
+        const isTimeout = e && e.name === 'AbortError';
+        const msg = isTimeout ? `Таймаут >${Math.round(timeoutMs / 1000)}с` : (e.message || String(e));
+        if (e._postpassFatal) {
+          addPluginLog('err', pluginId, 'postpass', msg);
+          throw e;
+        }
+        recordOsmFailure(ep.id || ep.url, msg, 30000);
+        addPluginLog('warn', pluginId, 'postpass', `${ep.name || ep.url}: ${msg}`);
+        lastErr = new Error(`${ep.name || ep.url}: ${msg}`);
+      } finally {
+        clearTimeout(tm);
+        if (extSignal) extSignal.removeEventListener('abort', onExt);
+      }
+    }
+    throw lastErr || new Error('Postpass API unavailable');
+  }
+
+  async function smartOverpassFetch(query, opts = {}) {
+    const extSignal = opts.signal || null;
+    const pluginId = opts.pluginId || 'osm';
+
+    // Если вместо Overpass QL напрямую передан SQL-запрос — сразу идём в Postpass
+    const queryIsSql = typeof query === 'string' && /^\s*(?:WITH|SELECT)\b/i.test(query);
+    if (queryIsSql) {
+      const res = await fetchPostpass(query, { ...opts, signal: extSignal, pluginId });
+      if (res && typeof res === 'object') res._backend = 'postpass';
+      return res;
+    }
+
+    // По умолчанию Postpass приоритетен всегда, когда передан postpassSql (отключается только preferPostpass: false)
+    const preferPostpass = opts.preferPostpass !== false;
+
+    if (preferPostpass && opts.postpassSql) {
+      try {
+        const res = await fetchPostpass(opts.postpassSql, { ...opts, signal: extSignal, pluginId });
+        if (res && typeof res === 'object') res._backend = 'postpass';
+        return res;
+      } catch (e) {
+        if (extSignal?.aborted || e._postpassFatal || !query || !String(query).trim()) throw e;
+        addPluginLog('warn', pluginId, 'overpass', `Postpass недоступен (${e.message}), переключение на Overpass…`);
+      }
+    }
+
+    const now = Date.now();
+    const hasFreshStats = OVERPASS_ENDPOINTS.some(ep => {
+      const st = osmHealthMap.get(ep.id);
+      return st && st.lastOkAt > 0 && (now - st.lastOkAt) < OSM_PROBE_TTL_MS && st.cooldownUntil <= now;
+    });
+
+    if (!opts.endpoints && !opts.skipProbe && !hasFreshStats && (now - lastOsmFullProbeAt) > 60000) {
+      await probeOverpassEndpoints({ waitAll: false, signal: extSignal });
+    }
+
+    const ranked = rankOverpassEndpoints(opts.endpoints);
+    const baseTimeoutMs = opts.timeoutMs || 15000;
+    const errors = [];
+
+    for (const ep of ranked) {
+      if (extSignal?.aborted) throw new DOMException('Aborted', 'AbortError');
+      const st = getOsmEndpointState(ep.id || ep.url);
+      const attemptTimeout = st.cooldownUntil > Date.now() ? Math.min(baseTimeoutMs, 5000) : baseTimeoutMs;
+
+      const ctl = new AbortController();
+      const onExt = () => ctl.abort();
+      if (extSignal) extSignal.addEventListener('abort', onExt, { once: true });
+      const tm = setTimeout(() => ctl.abort(), attemptTimeout);
+      const t0 = performance.now();
+
+      try {
+        const resp = await fetch(ep.url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
+          body: 'data=' + encodeURIComponent(query),
+          signal: ctl.signal
+        });
+        const text = await resp.text();
+        if (!resp.ok) {
+          const errMatch = text.match(/<remark[^>]*>([\s\S]*?)<\/remark>/i) || text.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
+          const detail = errMatch ? errMatch[1].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim() : '';
+          const err = new Error(`HTTP ${resp.status}${detail ? ': ' + detail : ''}`);
+          err._httpStatus = resp.status;
+          err._detail = detail;
+          if (resp.status === 400 && /parse error|static error|syntax/i.test(detail)) {
+            err._overpassFatal = true;
+          }
+          throw err;
+        }
+        const trimmed = text.trim();
+        if (!trimmed || trimmed.startsWith('<')) {
+          const remarkMatch = trimmed.match(/<remark[^>]*>([\s\S]*?)<\/remark>/i);
+          throw new Error(remarkMatch ? remarkMatch[1].trim() : 'Overpass вернул XML/HTML вместо JSON');
+        }
+        const data = JSON.parse(trimmed);
+        if (data && typeof data.remark === 'string' && data.remark.trim()) {
+          const r = data.remark.trim();
+          const hasNoElements = !Array.isArray(data.elements) || data.elements.length === 0;
+          const isErrorRemark = /error|timed out|timeout|memory|too busy|rate_limit|capacity/i.test(r);
+          if (hasNoElements || isErrorRemark) throw new Error(r);
+        }
+        const dt = Math.round(performance.now() - t0);
+        recordOsmSuccess(ep.id || ep.url, dt);
+        addPluginLog('ok', pluginId, 'overpass', `${ep.name || ep.url} ответил за ${dt} мс`);
+        return data;
+      } catch (e) {
+        if (extSignal?.aborted) throw e;
+        if (e._overpassFatal) {
+          addPluginLog('err', pluginId, 'overpass', `Ошибка запроса QL: ${e.message}`);
+          throw e;
+        }
+        const isTimeout = e && e.name === 'AbortError';
+        const msg = isTimeout ? `Таймаут >${Math.round(attemptTimeout / 1000)}с` : (e.message || String(e));
+        const cd = calcOverpassCooldown(e._httpStatus || 0, e._detail || msg);
+        recordOsmFailure(ep.id || ep.url, msg, cd);
+        addPluginLog('warn', pluginId, 'overpass', `${ep.name || ep.url} недоступен (${msg}), пробую следующий…`);
+        errors.push(`${ep.name || ep.url}: ${msg}`);
+      } finally {
+        clearTimeout(tm);
+        if (extSignal) extSignal.removeEventListener('abort', onExt);
+      }
+    }
+
+    if (opts.postpassSql && !preferPostpass) {
+      addPluginLog('warn', pluginId, 'overpass', 'Все зеркала Overpass отказали — резервный запрос через Postpass…');
+      const res = await fetchPostpass(opts.postpassSql, { ...opts, signal: extSignal, pluginId });
+      if (res && typeof res === 'object') res._backend = 'postpass';
+      return res;
+    }
+
+    throw new Error(`Overpass API недоступен (${errors.join(' | ')})`);
+  }
+  // =========================================================================
   // ИЗОЛИРОВАННЫЙ SDK ДЛЯ ПЛАГИНОВ (WM.sdk)
   // =========================================================================
   function createScopedSdk(record, disposables, ac, hooks = {}) {
@@ -1006,35 +1457,24 @@
         return (raw & 0x4000) !== 0 ? (raw & 0x3FFF) * 0.25 : defaultH;
       },
       async overpass(query, opts = {}) {
-        const endpoints = [
-          'https://overpass-api.de/api/interpreter',
-          'https://overpass.kumi.systems/api/interpreter'
-        ];
-        const timeoutMs = opts.timeoutMs || 10000;
-        let lastErr = null;
-        for (const ep of endpoints) {
-          if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
-          const ctl = new AbortController();
-          const onExt = () => ctl.abort();
-          signal.addEventListener('abort', onExt, { once: true });
-          const tm = setTimeout(() => ctl.abort(), timeoutMs);
-          try {
-            const resp = await fetch(ep, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
-              body: 'data=' + encodeURIComponent(query),
-              signal: ctl.signal
-            });
-            if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-            return await resp.json();
-          } catch (e) {
-            lastErr = e;
-          } finally {
-            clearTimeout(tm);
-            signal.removeEventListener('abort', onExt);
-          }
-        }
-        throw lastErr || new Error('Overpass API unavailable');
+        return await smartOverpassFetch(query, {
+          ...opts,
+          signal: opts.signal || signal,
+          pluginId
+        });
+      },
+      async postpass(sql, opts = {}) {
+        return await fetchPostpass(sql, {
+          ...opts,
+          signal: opts.signal || signal,
+          pluginId
+        });
+      },
+      async probeOverpass(force = false) {
+        return await probeOverpassEndpoints({ force, waitAll: true, signal });
+      },
+      getOverpassStatus() {
+        return getOverpassHealthSnapshot();
       },
       async geocode(query, lat, lng) {
         if (!WM.api || typeof WM.api.geocodeOSM !== 'function') return [];
@@ -2403,12 +2843,22 @@
 - \`sdk.water.analyze({ flood, osm, wx, terrain, soil })\` -> оценка риска затопления/заболоченности (\`risk\`, \`v: { title, walk, car, gear }\`).
 - \`sdk.water.openDiagnosis(lat, lng)\` / \`sdk.water.openPlaceInsight(lat, lng)\` -> открыть окно гидродиагностики или экспресс-разведки точки.`,
 
-    osm: `### \`sdk.osm\` (Дороги, реки, здания OSM, Overpass и геокодер)
+    osm: `### \`sdk.osm\` (OSM через Postpass SQL [ПРИОРИТЕТ], дороги, здания, геокодер)
+- **ОСНОВНОЙ СПОСОБ ЗАПРОСОВ К OSM — \`await sdk.osm.postpass(sql, { geojson?: true|false, timeoutMs? })\`** (сервер PostGIS \`postpass.geofabrik.de\`, быстрый и стабильный).
+  - **Таблицы/вьюхи** (SRID 4326): \`postpass_point\` (точки, \`osm_type='N'\`), \`postpass_line\` (линии, \`length_m\`), \`postpass_polygon\` (полигоны, \`area_m2\`), а также объединённые вьюхи \`postpass_pointpolygon\`, \`postpass_pointline\`, \`postpass_linepolygon\`, \`postpass_pointlinepolygon\`.
+  - **Колонки:** \`osm_type\`, \`osm_id\`, \`tags\` (\`jsonb\`), \`geom\` (\`geometry\`, 4326).
+  - **Правила SQL для Postpass:**
+    1. Обязательно выбирай \`geom\` (НЕ оборачивай в \`ST_AsGeoJSON\`) — Postpass сам возвращает GeoJSON \`FeatureCollection\` (\`data.features\`, где \`f.geometry\` и \`f.properties.tags\`). Если нужны только агрегаты/подсчёт без геометрии — передай \`{ geojson: false }\`, тогда вернётся \`{ result: [...] }\`.
+    2. Пространственный фильтр по экрану пиши через \`&& ST_MakeEnvelope(\${b.west}, \${b.south}, \${b.east}, \${b.north}, 4326)\` (порядок: **west, south, east, north** — иначе не сработает индекс!). Для радиуса вокруг точки: \`geom && ST_Expand(ST_SetSRID(ST_MakePoint(lng, lat), 4326), 0.05) AND ST_DWithin(geom::geography, ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography, radiusM)\` (в \`ST_MakePoint\` сначала **lng**, потом **lat**!).
+    3. Теги фильтруй через \`jsonb\`: \`tags->>'natural' = 'spring'\`, \`tags ? 'name'\`, \`tags->>'amenity' IN ('cafe','restaurant')\`. Всегда ставь \`LIMIT 500\` (или разумный лимит).
+  - **Пример:**
+    \`const fc = await sdk.osm.postpass(\\\`SELECT osm_id, osm_type, tags, geom FROM postpass_pointpolygon WHERE tags->>'amenity' = 'drinking_water' AND geom && ST_MakeEnvelope(\${b.west}, \${b.south}, \${b.east}, \${b.north}, 4326) LIMIT 300\\\`);\` -> вернёт GeoJSON \`{ type: 'FeatureCollection', features: [{ type: 'Feature', geometry, properties: { osm_id, osm_type, tags } }] }\`.
+- \`await sdk.osm.overpass(overpassQL, { timeoutMs?, postpassSql?, preferPostpass? })\` -> **резервный** запрос к Overpass API (публичные зеркала часто перегружены!). По умолчанию при передаче \`postpassSql\` сначала выполняется Postpass, и только при его сбое — Overpass (учитывай разницу формата: \`data.features\` у Postpass vs \`data.elements\` у Overpass).
 - \`await sdk.osm.fetchMvtTile(z, x, y)\` -> векторный тайл OpenFreeMap (если модуль дорог активен).
 - \`sdk.osm.getRoadSegments(z, tx, ty, onReady?)\` / \`sdk.osm.getRiverData(z, tx, ty, onReady?)\`.
 - \`await sdk.osm.loadBuildingsArea(lat, lng, radiusM)\` -> предзагрузка контуров и высот зданий OSM вокруг точки.
 - \`sdk.osm.getBuildingHeightAt(lat, lng, defaultH = 7.0)\` -> высота здания в точке (метры синхронно из загруженного кэша или \`0\`, если здания нет).
-- \`await sdk.osm.overpass(overpassQL, { timeoutMs? })\` -> запрос к Overpass API с резервным зеркалом и \`AbortSignal\`.
+- \`await sdk.osm.probeOverpass(force?)\` / \`sdk.osm.getOverpassStatus()\` -> проверка пинга и статуса зеркал Overpass.
 - \`await sdk.osm.geocode(query, lat?, lng?)\` -> поиск адресов и топонимов через Photon/Nominatim (\`[{ title, subtitle, lat, lon }]\`).`,
 
 
@@ -2654,7 +3104,9 @@
       '4. Асинхронность: `sdk.dem.getElevation(...)`, `sdk.dem.getSlopeAspect(...)`, `sdk.canopy.getHeightAt(...)` и `sdk.water.getWaterAtSync(...)` читают ТОЛЬКО из уже загруженного кэша и могут вернуть `null` или `0`. Перед расчётом по области обязательно предзагружай данные через `await sdk.dem.ensureArea(...)`, `await sdk.canopy.loadArea(...)`, `await sdk.water.ensureArea(...)`.',
       '5. Темы и CSS: ЗАПРЕЩЕНО жёстко задавать светлые/тёмные цвета фона и текста (`#fff`, `#000`). Используй CSS-переменные приложения (`var(--bg-primary)`, `var(--bg-secondary)`, `var(--text-main)`, `var(--text-muted)`, `var(--border)`, `var(--accent)`, `var(--danger)`) и готовые классы (`.btn`, `.btn-primary`, `.btn-secondary`, `.styled-input`, `.styled-select`, `.styled-range`, `.hint-text`). Все кастомные классы префиксируй через ID плагина (`.plg-<id>-...`) и добавляй стили через `sdk.ui.injectStyle(...)`.',
       '6. Производительность и очистка: длинные циклы разбивай через `await sdk.async.runSliced(...)`, проверяй `sdk.async.signal.aborted`, таймеры создавай через `sdk.async.setTimeout`/`setInterval`. В `destroy()` освобождай локальные ссылки.',
-      '',
+      ...(srcSet.has('osm') ? [
+        '7. **Запросы к OSM (КРИТИЧНО):** для любых выборок объектов OpenStreetMap (POI, здания, дороги, реки, родники, границы) **ОБЯЗАТЕЛЬНО используй `await sdk.osm.postpass(sql)` (PostGIS -> GeoJSON)** вместо Overpass API! Публичные зеркала Overpass часто перегружены и недоступны. Используй `sdk.osm.overpass(...)` только как крайний резерв, либо передавай `sdk.osm.overpass(ql, { postpassSql: sql })` (тогда сначала отработает Postpass, а код должен уметь читать и `res.features` [GeoJSON], и `res.elements` [Overpass]).'
+      ] : []),
       '## ДОСТУПНЫЙ API (`sdk`)',
       docSections.join('\n\n')
     ];
@@ -2696,7 +3148,7 @@
       '- `🏔️ Высоты DEM и уклоны` — предзагрузка тайлов DEM (`ensureArea`), высота в точке, уклон и экспозиция (`getSlopeAspect`), профиль высот по маршруту (`sampleProfile`). Важно: синхронные чтения работают только после предзагрузки тайлов.',
       '- `🌲 Лес и кроны 1м` — загрузка тайлов высоты деревьев Meta 1м (`loadArea`), высота крон в точке (`getHeightAt`), класс покрова и сомкнутость (`sampleVegetationAt`).',
       '- `💧 Вода ESA и паводки GloFAS` — маска воды ESA 10м (`ensureArea`, `getWaterAtSync`, `fetchTile`), прогноз паводков GloFAS, 5-слойная влажность почвы, гидрообъекты OSM (реки/болота/родники), риск затопления.',
-      '- `🛣️ Дороги / OSM / Геокодер` — векторные тайлы дорог/рек, высоты и контуры зданий OSM (`loadBuildingsArea`, `getBuildingHeightAt`), произвольные запросы Overpass API (`overpass`), геокодинг адресов/топонимов (`geocode`).',
+      '- `🛣️ Дороги / OSM (Postpass) / Геокодер` — SQL/PostGIS-запросы к базе OSM через приоритетный и стабильный Postpass (`postpass` — основной способ выборки любых объектов/POI/границ в GeoJSON), векторные тайлы дорог/рек, высоты и контуры зданий OSM (`loadBuildingsArea`, `getBuildingHeightAt`), резервный Overpass API (`overpass`), геокодинг адресов/топонимов (`geocode`).',
       '- `📐 Координаты и геометрия` — парсер координат из любых форматов/ссылок, проверка точки в полигоне, bbox, площадь, сетка тайлов.',
       '- `🍄 Флора/фауна (iNaturalist)` — поиск таксонов и наблюдений, вероятные виды вокруг точки по месяцу, сезонность, похожие виды, ареалы.',
       '- `🌦️ Погода Open-Meteo` — почасовой прогноз (температура, осадки, ветер/порывы, облака, снег, влажность, давление) с фоллбэком на кэш в офлайне.',
@@ -3271,7 +3723,7 @@
                 <label class="wm-plg-chk-pill"><input type="checkbox" class="js-plg-src" data-src="dem" checked><span>🏔️ Высоты DEM и уклоны</span></label>
                 <label class="wm-plg-chk-pill"><input type="checkbox" class="js-plg-src" data-src="canopy"><span>🌲 Лес и кроны 1м</span></label>
                 <label class="wm-plg-chk-pill"><input type="checkbox" class="js-plg-src" data-src="water"><span>💧 Вода ESA и паводки GloFAS</span></label>
-                <label class="wm-plg-chk-pill"><input type="checkbox" class="js-plg-src" data-src="osm"><span>🛣️ Дороги / OSM / Геокодер</span></label>
+                <label class="wm-plg-chk-pill"><input type="checkbox" class="js-plg-src" data-src="osm"><span>🛣️ Дороги / OSM (Postpass)</span></label>
                 <label class="wm-plg-chk-pill"><input type="checkbox" class="js-plg-src" data-src="geo"><span>📐 Координаты и геометрия</span></label>
                 <label class="wm-plg-chk-pill"><input type="checkbox" class="js-plg-src" data-src="inat"><span>🍄 Флора/фауна (iNaturalist)</span></label>
                 <label class="wm-plg-chk-pill"><input type="checkbox" class="js-plg-src" data-src="weather"><span>🌦️ Погода Open-Meteo</span></label>
