@@ -2926,8 +2926,14 @@
                     <input type="checkbox" id="toggle-qm-item-cadastre">
                     <span class="toggle-switch"></span>
                   </label>
+                  <label class="toggle-item">
+                    <span>🧩 Конструктор модулей (ИИ-плагины)</span>
+                    <input type="checkbox" id="toggle-qm-item-plugins" checked>
+                    <span class="toggle-switch"></span>
+                  </label>
                 </div>              
               </div>
+
             </details>
 
             <!-- Контекстное меню (ПКМ / жесты) -->
@@ -3553,7 +3559,7 @@
       </div>
       <div class="modal-actions" style="justify-content: space-between; align-items: center;">
         <span style="display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: var(--bg-secondary); border: 1px solid var(--border); color: var(--text-muted); font-size: 11.5px; font-weight: 600; white-space: nowrap;">
-          Версия 1.4.0
+          Версия 1.4.5
         </span>
         <div style="display: flex; gap: 8px;">
           <button id="modal-cancel" class="btn btn-secondary">Закрыть</button>
@@ -10894,6 +10900,7 @@
   <script src="js/i18n.js"></script>
   <script src="js/layerInspector.js"></script>
   <script src="js/geo.js"></script>
+  <script src="js/tileHub.js"></script>  
   <script src="js/cache.js"></script>
   <script src="js/geomag.js"></script>
   <script src="js/tz.js"></script> <!-- ПЕРЕНЕСТИ СЮДА -->
@@ -10959,8 +10966,10 @@
   <script src="js/terrainOverlays.js"></script>
   <script src="js/nspd-cadastre.js"></script>
 
+
   <script src="js/customTileMaps.js"></script>
   <script src="js/appProfiles.js"></script>
+  <script src="js/plugins.js"></script>
   <script src="js/main.js"></script>
 
 
