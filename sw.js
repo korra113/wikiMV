@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'wm-shell-v120';
+const SHELL_CACHE = 'wm-shell-v121';
 const FALLBACK_CACHE = 'wm-fallback-v2';
 const TILES_CACHE = 'wm-tiles-v1';
 const MAX_CACHED_TILES = 15000;
@@ -33,6 +33,7 @@ const ASSETS_TO_CACHE = [
   'js/i18n.js',
   'js/layerInspector.js',
   'js/geo.js',
+  'js/tileHub.js',
   'js/cache.js',
   'js/geomag.js',
   'js/tz.js',
@@ -85,7 +86,9 @@ const ASSETS_TO_CACHE = [
   'js/nspd-cadastre.js',
   'js/customTileMaps.js',
   'js/appProfiles.js',
+  'js/plugins.js',
   'js/main.js',
+
   // Лениво подгружаемые модули 3D-редакторов и полёта
   'js/treeEditor.js',
   'js/birdEditor.js',
@@ -195,7 +198,8 @@ function isTileRequest(url) {
     url.includes('etomesto.com') ||
     url.includes('etomesto.ru') ||
     url.includes('google.com/vt') ||
-    url.includes('openstreetmap.') ||
+    url.includes('tile.openstreetmap.') ||
+    url.includes('tile-cyclosm.openstreetmap.') ||
     url.includes('tile.osm.org') ||
     url.includes('opentopomap.org') ||
     url.includes('tiles.nakarte.me') ||
@@ -240,6 +244,7 @@ function isDynamicApiRequest(url) {
     url.includes('nspd.gov.ru') ||
     url.includes('nominatim') ||
     url.includes('photon') ||
+    url.includes('geoapify.com') ||
     url.includes('overpass') ||
     url.includes('geocaching.su') ||
     url.includes('wttr.in') ||
