@@ -3559,7 +3559,7 @@
       </div>
       <div class="modal-actions" style="justify-content: space-between; align-items: center;">
         <span style="display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: var(--bg-secondary); border: 1px solid var(--border); color: var(--text-muted); font-size: 11.5px; font-weight: 600; white-space: nowrap;">
-          Версия 1.4.5
+          Версия 1.4.6
         </span>
         <div style="display: flex; gap: 8px;">
           <button id="modal-cancel" class="btn btn-secondary">Закрыть</button>
@@ -4373,6 +4373,7 @@
         <button id="ov-btn-scale-minus" class="ov-btn-small" title="Уменьшить">🔍−</button>
         <button id="ov-btn-scale-plus" class="ov-btn-small" title="Увеличить">🔍+</button>
         <button id="ov-btn-lock-aspect" class="ov-btn-small ov-btn-aspect active" title="Сохранять пропорции (нажмите для свободного изменения)">🔒</button>
+        <button id="ov-btn-free-corners" class="ov-btn-small ov-btn-corners" title="Искажение за 4 угла (перспектива / наклон)">⬡</button>
       </div>
       <div class="ov-tool-row">
         <span class="ov-tool-label">Поворот:</span>
@@ -4414,13 +4415,16 @@
     <!-- Логические вкладки импорта (сюда в будущем легко добавится 3-я вкладка) -->
     <div class="ov-import-tabs" id="ov-import-tabs" role="tablist">
       <button type="button" class="ov-import-tab active" data-ov-tab="image" role="tab" aria-selected="true">
-        🖼️ Картинка (файл)
+        🖼️ Картинка
       </button>
       <button type="button" class="ov-import-tab" data-ov-tab="kml-tiles" role="tab" aria-selected="false">
-        🌐 KML-тайлы (ЭтоМесто)
+        🌐 KML-тайлы
       </button>
       <button type="button" class="ov-import-tab" data-ov-tab="offline-archive" role="tab" aria-selected="false">
         📦 Офлайн-архив
+      </button>
+      <button type="button" class="ov-import-tab" data-ov-tab="pmtiles-tools" role="tab" aria-selected="false">
+        🔄 Конвертер / URL
       </button>
     </div>
 
@@ -4612,6 +4616,211 @@
           <div id="ov-offline-progress-status" class="progress-status">Обработка файла…</div>
         </div>
       </div>
+      <!-- ВКЛАДКА 4: КОНВЕРТЕР В PMTILES И ПОДКЛЮЧЕНИЕ ПО ССЫЛКЕ -->
+      <div id="ov-tab-pane-pmtiles-tools" class="ov-tab-pane" hidden>
+        <div class="pmt-mode-tabs" id="pmt-mode-tabs">
+          <button type="button" class="pmt-mode-btn active" data-pmt-mode="convert">🔄 Конвертировать в PMTiles</button>
+          <button type="button" class="pmt-mode-btn" data-pmt-mode="url">🔗 PMTiles по ссылке (URL)</button>
+        </div>
+
+        <button type="button" id="pmt-btn-open-url-manager" class="btn btn-secondary pmt-open-url-mgr-btn">
+          <span>📋 Менеджер сохранённых URL PMTiles</span>
+          <span id="pmt-url-history-count" class="pmt-url-count-badge">0</span>
+        </button>
+
+        <!-- РЕЖИМ А: КОНВЕРТЕР В PMTILES -->
+        <div id="pmt-pane-convert">
+          <div class="form-group" style="margin-bottom: 8px;">
+            <label for="pmt-conv-source" style="font-weight: 700;">Источник для конвертации:</label>
+            <select id="pmt-conv-source" class="styled-select">
+              <option value="sqlite">📦 Файл .mbtiles / .sqlitedb</option>
+              <option value="overlay_image">🗺️ Картинка с карты (с привязкой)</option>
+              <option value="kml">🌐 Многотайловый .kml</option>
+            </select>
+          </div>
+
+          <!-- Источник 1: .mbtiles / .sqlitedb -->
+          <div id="pmt-src-pane-sqlite" class="pmt-src-card">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <span style="font-size:12px; font-weight:600;">Файл .mbtiles или .sqlitedb:</span>
+              <button type="button" id="pmt-sqlite-clear" class="btn-link" style="font-size:11px;" hidden>✕ Очистить</button>
+            </div>
+            <input type="file" id="pmt-sqlite-file" accept=".mbtiles,.sqlitedb,.sqlite,.db" style="display:none;">
+            <button type="button" id="pmt-btn-pick-sqlite" class="btn btn-secondary" style="width:100%; padding:8px 10px; font-weight:600;">
+              📂 Выбрать .mbtiles / .sqlitedb
+            </button>
+            <div id="pmt-sqlite-info" class="ov-file-meta-badge" style="margin-top:8px;" hidden></div>
+            <div id="pmt-sqlite-scheme-wrap" class="form-group" style="margin-top:8px; margin-bottom:0;" hidden>
+              <label for="pmt-sqlite-zoom-scheme">Схема зумов (.sqlitedb):</label>
+              <select id="pmt-sqlite-zoom-scheme" class="styled-select">
+                <option value="auto" selected>⚡ Автоопределение (RMaps / XYZ)</option>
+                <option value="rmaps">RMaps / OsmAnd / SAS.Planet (17 − z)</option>
+                <option value="xyz">Стандартная (XYZ)</option>
+              </select>
+            </div>
+          </div>
+
+          <!-- Источник 2: Размещённая на карте картинка -->
+          <div id="pmt-src-pane-overlay-image" class="pmt-src-card" hidden>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+              <label for="pmt-overlay-select" style="margin:0; font-weight:600;">Размещённая картинка на карте:</label>
+              <button type="button" id="pmt-overlay-refresh" class="btn-link" style="font-size:11px;">🔄 Обновить список</button>
+            </div>
+            <select id="pmt-overlay-select" class="styled-select"></select>
+            <div id="pmt-overlay-info" class="ov-file-meta-badge" style="margin-top:8px;" hidden></div>
+          </div>
+
+          <!-- Источник 3: Многотайловый KML -->
+          <div id="pmt-src-pane-kml" class="pmt-src-card" hidden>
+            <div class="form-group" style="margin-bottom:8px;">
+              <label for="pmt-kml-existing-select" style="font-weight:600;">KML-слой на карте (или выберите файл ниже):</label>
+              <select id="pmt-kml-existing-select" class="styled-select"></select>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
+              <span style="font-size:11.5px; color:var(--text-muted);">Или выберите локальный файл .kml:</span>
+              <button type="button" id="pmt-kml-file-clear" class="btn-link" style="font-size:11px;" hidden>✕ Очистить</button>
+            </div>
+            <input type="file" id="pmt-kml-file-input" accept=".kml" style="display:none;">
+            <button type="button" id="pmt-btn-pick-kml" class="btn btn-secondary" style="width:100%; padding:7px 10px; font-size:12px;">
+              📄 Выбрать файл .kml
+            </button>
+            <div id="pmt-kml-info" class="ov-file-meta-badge" style="margin-top:8px;" hidden></div>
+            <label class="toggle-item" style="margin-top:8px;">
+              <div>
+                <span style="font-size:12px; font-weight:600; display:block;">CORS-прокси при блокировке тайлов</span>
+                <small class="hint-text">Резервная загрузка фрагментов, если сервер KML запрещает прямой экспорт</small>
+              </div>
+              <input type="checkbox" id="pmt-kml-use-proxy" checked>
+              <span class="toggle-switch"></span>
+            </label>
+          </div>
+
+          <!-- Параметры генерации тайлов (для картинки с карты и KML) -->
+          <div id="pmt-render-opts-wrap" class="pmt-src-card" style="margin-top:8px;" hidden>
+            <div class="ctm-grid-3" style="margin-bottom:6px;">
+              <div class="form-group" style="margin:0;">
+                <label for="pmt-min-zoom">Мин. зум:</label>
+                <input type="number" id="pmt-min-zoom" class="styled-input" min="1" max="19" value="11">
+              </div>
+              <div class="form-group" style="margin:0;">
+                <label for="pmt-max-zoom">Макс. зум:</label>
+                <input type="number" id="pmt-max-zoom" class="styled-input" min="1" max="19" value="15">
+              </div>
+              <div class="form-group" style="margin:0;">
+                <label for="pmt-tile-format">Формат:</label>
+                <select id="pmt-tile-format" class="styled-select">
+                  <option value="image/webp" selected>WebP</option>
+                  <option value="image/png">PNG</option>
+                  <option value="image/jpeg">JPEG</option>
+                </select>
+              </div>
+            </div>
+            <div id="pmt-tile-estimate" class="hint-text" style="margin:0; font-weight:600;"></div>
+          </div>
+
+          <!-- Действия с готовым PMTiles -->
+          <div class="pmt-src-card" style="margin-top:8px;">
+            <label class="toggle-item" style="margin-bottom:6px;">
+              <span style="font-size:12.5px; font-weight:600;">💾 Скачать готовый файл .pmtiles</span>
+              <input type="checkbox" id="pmt-out-download" checked>
+              <span class="toggle-switch"></span>
+            </label>
+            <label class="toggle-item" style="margin-bottom:4px;">
+              <span style="font-size:12.5px; font-weight:600;">🗺️ Сразу подключить на карту</span>
+              <input type="checkbox" id="pmt-out-add-map" checked>
+              <span class="toggle-switch"></span>
+            </label>
+
+            <div id="pmt-conv-map-opts" style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--border);">
+              <div class="ctm-grid-2" style="margin-bottom:6px;">
+                <div class="form-group" style="margin:0;">
+                  <label for="pmt-conv-kind">Режим на карте:</label>
+                  <select id="pmt-conv-kind" class="styled-select">
+                    <option value="overlay" selected>🧩 Слой поверх</option>
+                    <option value="base">🗺️ Подложка</option>
+                  </select>
+                </div>
+                <div class="form-group" style="margin:0;" id="pmt-conv-blend-wrap">
+                  <label for="pmt-conv-blend">Смешивание:</label>
+                  <select id="pmt-conv-blend" class="styled-select">
+                    <option value="normal" selected>Normal</option>
+                    <option value="multiply">Multiply</option>
+                    <option value="screen">Screen</option>
+                    <option value="overlay">Overlay</option>
+                  </select>
+                </div>
+              </div>
+              <div class="style-row" id="pmt-conv-opacity-wrap" style="margin:0;">
+                <label for="pmt-conv-opacity">Прозрачность: <b id="pmt-conv-opacity-val">85%</b></label>
+                <input type="range" id="pmt-conv-opacity" min="10" max="100" step="5" value="85" class="styled-range">
+              </div>
+            </div>
+          </div>
+
+          <div id="pmt-conv-warn" class="hint-text-warn" style="margin-top:8px; line-height:1.4;" hidden></div>
+
+          <div class="progress-wrap" id="pmt-conv-progress-wrap" style="margin-top:8px;" hidden>
+            <div class="progress-track">
+              <div id="pmt-conv-progress-bar" class="progress-fill"></div>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <div id="pmt-conv-progress-status" class="progress-status" style="margin:0;">Подготовка…</div>
+              <button type="button" id="pmt-conv-cancel-btn" class="btn btn-secondary" style="font-size:11px; padding:3px 8px;">⏹ Отмена</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- РЕЖИМ Б: ПОДКЛЮЧЕНИЕ PMTILES ПО ССЫЛКЕ (URL) -->
+        <div id="pmt-pane-url" hidden>
+          <div class="guide-tip-box" style="margin-top:0; margin-bottom:10px;">
+            <div class="guide-tip-title">🌐 Потоковое чтение PMTiles по HTTP</div>
+            <p style="margin:0; font-size:11.5px; line-height:1.4;">
+              Укажите прямую ссылку на выложенный файл <code>.pmtiles</code>. Сервер должен поддерживать CORS и <code>Range</code>-запросы (GitHub Releases/Pages, Cloudflare R2, S3, Nginx). Карта читается мгновенно по мере просмотра без скачивания всего файла.
+            </p>
+          </div>
+
+          <div class="form-group" style="margin-bottom:8px;">
+            <label for="pmt-url-input" style="font-weight:700;">Прямая ссылка на .pmtiles:</label>
+            <div class="ctm-url-input-row">
+              <input type="url" id="pmt-url-input" class="styled-input" placeholder="https://example.com/maps/region.pmtiles" autocomplete="off" spellcheck="false">
+              <button type="button" id="pmt-btn-paste-url" class="btn btn-secondary" style="font-size:11.5px; padding:6px 9px;" title="Вставить из буфера">📋</button>
+              <button type="button" id="pmt-btn-clear-url" class="btn btn-secondary" style="font-size:11.5px; padding:6px 9px;" title="Очистить" hidden>✕</button>
+            </div>
+          </div>
+
+          <button type="button" id="pmt-btn-check-url" class="btn btn-secondary" style="width:100%; padding:8px 10px; font-weight:600; margin-bottom:8px;">
+            🔍 Проверить ссылку и прочитать заголовок
+          </button>
+
+          <div id="pmt-url-warn" class="hint-text-warn" style="margin-bottom:8px; line-height:1.4;" hidden></div>
+          <div id="pmt-url-meta" class="ov-file-meta-badge" style="margin-bottom:8px; line-height:1.45;" hidden></div>
+
+          <div class="pmt-src-card">
+            <div class="ctm-grid-2" style="margin-bottom:6px;">
+              <div class="form-group" style="margin:0;">
+                <label for="pmt-url-kind">Куда добавить:</label>
+                <select id="pmt-url-kind" class="styled-select">
+                  <option value="overlay" selected>🧩 Слой поверх карты</option>
+                  <option value="base">🗺️ Базовая карта</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin:0;" id="pmt-url-blend-wrap">
+                <label for="pmt-url-blend">Смешивание:</label>
+                <select id="pmt-url-blend" class="styled-select">
+                  <option value="normal" selected>Normal</option>
+                  <option value="multiply">Multiply</option>
+                  <option value="screen">Screen</option>
+                  <option value="overlay">Overlay</option>
+                </select>
+              </div>
+            </div>
+            <div class="style-row" id="pmt-url-opacity-wrap" style="margin:0;">
+              <label for="pmt-url-opacity">Прозрачность: <b id="pmt-url-opacity-val">85%</b></label>
+              <input type="range" id="pmt-url-opacity" min="10" max="100" step="5" value="85" class="styled-range">
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
 
 
@@ -4624,16 +4833,61 @@
 </div>
 
 <!-- МОДАЛЬНОЕ ОКНО: СПИСОК НАЛОЖЕННЫХ КАРТ -->
-<div id="modal-overlays-list" class="modal-overlay">
+<div id="modal-overlays-list" class="overlays-bottom-panel">
   <div class="modal-box">
     <div class="modal-header">
       <h3>📋 Наложенные карты</h3>
-      <button class="modal-close-x" id="overlays-list-x">✕</button>
+      <button type="button" class="modal-close-x" id="overlays-list-x">✕</button>
     </div>
-    <div class="modal-content-scroll" id="overlays-list-items" style="max-height: 48vh;"></div>
-    <div class="modal-actions" style="justify-content: space-between;">
-      <button id="btn-open-add-overlay-modal" class="btn btn-primary">➕ Добавить карту</button>
-      <button onclick="document.getElementById('modal-overlays-list').classList.remove('open')" class="btn btn-secondary">Закрыть</button>
+    <div class="modal-content-scroll" id="overlays-list-items"></div>
+    <div class="modal-actions overlays-bottom-actions">
+      <button type="button" id="btn-open-add-overlay-modal" class="btn btn-primary">🗂️ Менеджер карт</button>
+      <button type="button" id="btn-open-pmtiles-url-manager" class="btn btn-secondary" title="Быстрый доступ к сохранённым URL PMTiles картам">🌐 URL PMTiles</button>
+      <button type="button" id="overlays-list-close-btn" class="btn btn-secondary">Закрыть</button>
+    </div>
+  </div>
+</div>
+
+<!-- МОДАЛЬНОЕ ОКНО: МЕНЕДЖЕР СОХРАНЁННЫХ URL PMTILES КАРТ -->
+<div id="modal-pmtiles-url-manager" class="modal-overlay">
+  <div class="modal-box modal-box-large pmt-url-mgr-box">
+    <div class="modal-header">
+      <h3>🌐 URL PMTiles карты (<span id="pmt-mgr-total">0</span>)</h3>
+      <button type="button" class="modal-close-x" id="pmt-mgr-x">✕</button>
+    </div>
+
+    <!-- Блок добавления нового URL -->
+    <div class="pmt-mgr-add-card">
+      <div class="pmt-mgr-url-row">
+        <input type="url" id="pmt-mgr-url-input" class="styled-input" placeholder="https://example.com/map.pmtiles" autocomplete="off" spellcheck="false">
+        <button type="button" id="pmt-mgr-paste-btn" class="btn btn-secondary" title="Вставить из буфера">📋</button>
+        <button type="button" id="pmt-mgr-clear-url-btn" class="btn btn-secondary" title="Очистить" hidden>✕</button>
+      </div>
+      <div class="pmt-mgr-add-opts">
+        <input type="text" id="pmt-mgr-name-input" class="styled-input" maxlength="60" placeholder="Название (необязательно)">
+        <select id="pmt-mgr-kind-select" class="styled-select">
+          <option value="overlay" selected>🧩 Слой</option>
+          <option value="base">🗺️ Подложка</option>
+        </select>
+      </div>
+      <div class="pmt-mgr-add-btns">
+        <button type="button" id="pmt-mgr-add-connect-btn" class="btn btn-primary" style="flex: 1.3;">🔗 Добавить и подключить</button>
+        <button type="button" id="pmt-mgr-add-save-btn" class="btn btn-secondary" style="flex: 1;">💾 В список</button>
+      </div>
+      <div id="pmt-mgr-status" class="hint-text-warn" style="margin-top: 6px;" hidden></div>
+    </div>
+
+    <!-- Поиск по сохранённым URL -->
+    <div class="search-input-wrap" style="margin: 8px 0;">
+      <input type="text" id="pmt-mgr-search" class="styled-input" placeholder="Поиск по названию или ссылке…" autocomplete="off">
+      <button type="button" id="pmt-mgr-search-clear" class="search-clear-btn" hidden>✕</button>
+    </div>
+
+    <!-- Прокручиваемый список URL -->
+    <div class="modal-content-scroll" id="pmt-mgr-list" style="max-height: 44vh;"></div>
+
+    <div class="modal-actions" style="margin-top: 10px; justify-content: flex-end;">
+      <button type="button" id="pmt-mgr-close-btn" class="btn btn-secondary">Закрыть</button>
     </div>
   </div>
 </div>
@@ -10916,6 +11170,7 @@
   <script src="js/imageOverlay.js"></script>
   <script src="js/offlineArchives.js"></script>
   <script src="js/vectorOverlays.js"></script>
+  <script src="js/pmtilesConverter.js"></script>
   <script src="js/sharedMarkers.js"></script>
   <script src="js/geocaching.js"></script>
   <script src="js/suncalc.js"></script>
