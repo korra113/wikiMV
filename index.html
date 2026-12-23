@@ -2856,6 +2856,11 @@
                     <span class="toggle-switch"></span>
                   </label>
                   <label class="toggle-item">
+                    <span>➕ Новый объект Wikimapia</span>
+                    <input type="checkbox" id="toggle-qm-item-create-wm-place" checked>
+                    <span class="toggle-switch"></span>
+                  </label>
+                  <label class="toggle-item">
                     <span>📏 Линейка / путь</span>
                     <input type="checkbox" id="toggle-qm-item-measure">
                     <span class="toggle-switch"></span>
@@ -3720,6 +3725,112 @@
     </div>
   </div>
 
+  <!-- Модальное окно создания / редактирования объекта Wikimapia -->
+  <div id="modal-wm-place-editor" class="modal-overlay">
+    <div class="modal-box modal-box-large wm-pe-modal-box">
+      <div class="modal-header">
+        <h3 id="wm-pe-modal-title">✏️ Объект Wikimapia</h3>
+        <button type="button" class="modal-close-x" id="wm-pe-x">✕</button>
+      </div>
+
+      <div class="modal-content-scroll" style="max-height: 64vh; padding-right: 4px;">
+        <div id="wm-pe-auth-slot"></div>
+
+        <div class="wm-pe-geom-card" id="wm-pe-geom-card">
+          <div class="wm-pe-geom-head">
+            <span>📍 Геометрия и привязка</span>
+            <span id="wm-pe-geom-badge" class="wm-pe-geom-badge">--</span>
+          </div>
+          <div class="wm-pe-geom-tabs" id="wm-pe-geom-tabs">
+            <button type="button" class="wm-pe-geom-tab active" data-geom="polygon">⬠ Контур</button>
+            <button type="button" class="wm-pe-geom-tab" data-geom="point">📍 Точка (пин)</button>
+            <button type="button" class="wm-pe-geom-tab" data-geom="parent" id="wm-pe-geom-tab-parent" hidden>🏢 Внутри здания</button>
+          </div>
+          <div id="wm-pe-geom-info" class="wm-pe-geom-info"></div>
+          <div class="wm-pe-geom-actions">
+            <button type="button" id="wm-pe-btn-edit-poly" class="btn btn-secondary" style="font-size: 11.5px; padding: 6px 10px; flex: 1;">⬠ Нарисовать / править контур</button>
+            <button type="button" id="wm-pe-btn-pick-center" class="btn btn-secondary" style="font-size: 11.5px; padding: 6px 10px; flex: 1;">🎯 Взять центр экрана</button>
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label for="wm-pe-title">Название объекта:</label>
+          <input type="text" id="wm-pe-title" class="styled-input" maxlength="200" placeholder="Введите название объекта…">
+        </div>
+
+        <div class="form-group">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <label for="wm-pe-description" style="margin: 0;">Описание:</label>
+            <span id="wm-pe-desc-count" class="hint-text" style="margin: 0;">0</span>
+          </div>
+          <textarea id="wm-pe-description" class="styled-input" rows="4" placeholder="Описание объекта, история, особенности…"></textarea>
+        </div>
+
+        <div class="form-group">
+          <label>Категории / теги (tags_ids):</label>
+          <div id="wm-pe-tags-chips" class="wm-poly-tags-wrap" style="margin-bottom: 6px;"></div>
+          <div class="input-with-action" style="margin-bottom: 5px;">
+            <input type="text" id="wm-pe-cat-search" class="styled-input" placeholder="Поиск категорий на Wikimapia…" autocomplete="off">
+            <button type="button" id="wm-pe-cat-clear" class="input-action-btn" title="Очистить" hidden>✕</button>
+          </div>
+          <div id="wm-pe-cat-list" class="wm-pe-cat-list"></div>
+        </div>
+
+        <div class="form-group">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <label style="margin: 0;">Адрес (улица и номер дома):</label>
+            <button type="button" id="wm-pe-btn-streets" class="btn-link" style="font-size: 11.5px;">🔍 Ближайшие улицы</button>
+          </div>
+          <div id="wm-pe-streets-list" class="wm-pe-streets-list" hidden></div>
+          <div class="wm-pe-addr-grid">
+            <input type="text" id="wm-pe-street-name" class="styled-input" placeholder="Название улицы">
+            <input type="text" id="wm-pe-building-number" class="styled-input" placeholder="Дом (напр. 12А)">
+          </div>
+          <input type="hidden" id="wm-pe-street-id" value="">
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px;">
+          <label class="toggle-item" style="margin: 0; flex: 1;">
+            <span style="font-weight: 600;">🏢 Это здание (is_building)</span>
+            <input type="checkbox" id="wm-pe-is-building">
+            <span class="toggle-switch"></span>
+          </label>
+          <select id="wm-pe-lang" class="styled-select" style="width: auto; padding: 6px 10px; font-size: 12px;">
+            <option value="ru">RU</option>
+            <option value="en">EN</option>
+            <option value="uk">UK</option>
+            <option value="be">BE</option>
+            <option value="de">DE</option>
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label for="wm-pe-wikipedia">Ссылка на Википедию (необязательно):</label>
+          <input type="text" id="wm-pe-wikipedia" class="styled-input" placeholder="https://ru.wikipedia.org/wiki/...">
+        </div>
+
+        <div class="form-group" id="wm-pe-photos-section">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <label style="margin: 0;">📷 Прикрепить фото к новому объекту:</label>
+            <button type="button" id="wm-pe-btn-add-photo" class="btn-link" style="font-size: 11.5px;">＋ Выбрать фото</button>
+          </div>
+          <input type="file" id="wm-pe-photo-input" accept="image/*" multiple style="display: none;">
+          <div id="wm-pe-photos-grid" class="wm-poly-photos-grid"></div>
+        </div>
+
+        <div id="wm-pe-status" class="wm-upload-status" hidden></div>
+      </div>
+
+      <div class="modal-actions" style="justify-content: space-between; align-items: center;">
+        <button type="button" id="wm-pe-open-logs" class="btn-link" style="font-size: 11.5px;">📋 Журнал</button>
+        <div style="display: flex; gap: 8px;">
+          <button type="button" id="wm-pe-cancel" class="btn btn-secondary">Отмена</button>
+          <button type="button" id="wm-pe-submit" class="btn btn-primary">💾 Сохранить</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
 
   <div id="modal-keys-guide" class="modal-overlay">
     <div class="modal-box modal-box-large">
@@ -4384,8 +4495,21 @@
       </div>
 
 
-      <!-- Всплывающая панель настроек размера и сброса -->
+      <!-- Всплывающая панель настроек пресетов, размера и сброса -->
       <div id="quick-menu-settings-bar" class="quick-menu-settings-bar" hidden>
+        <div class="qm-settings-row">
+          <span class="qm-settings-label">Пресет:</span>
+          <div class="qm-preset-controls">
+            <select id="quick-menu-preset-select" class="styled-select qm-preset-select" title="Выбрать пресет кнопок и порядка"></select>
+            <button type="button" id="quick-menu-btn-save-preset" class="qm-preset-icon-btn" title="Сохранить текущий набор и последовательность как новый пресет">💾</button>
+            <button type="button" id="quick-menu-btn-del-preset" class="qm-preset-icon-btn danger" title="Удалить выбранный пресет" hidden>🗑️</button>
+          </div>
+        </div>
+        <div id="qm-preset-save-box" class="qm-preset-save-box" hidden>
+          <input type="text" id="qm-preset-name-input" class="styled-input qm-preset-name-input" maxlength="40" placeholder="Название нового пресета…" autocomplete="off">
+          <button type="button" id="qm-preset-save-confirm" class="btn btn-primary qm-preset-save-ok" title="Сохранить пресет">✓</button>
+          <button type="button" id="qm-preset-save-cancel" class="btn btn-secondary qm-preset-save-cancel" title="Отмена">✕</button>
+        </div>
         <div class="qm-settings-row">
           <span class="qm-settings-label">Размер карточек:</span>
           <div class="qm-size-segmented" id="quick-menu-size-segmented">
