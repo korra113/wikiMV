@@ -63,25 +63,107 @@
     } catch (e) {}
   }
 
-  function syncNativeCookies(uid, pwh) {
-    const domains = [
-      'https://api.wikimapia.org',
-      'http://api.wikimapia.org',
-      'https://photos.wikimapia.org',
-      'https://wikimapia.org'
-    ];
+  const WIKIMAPIA_API_COOKIE_URLS = [
+    'https://api.wikimapia.org',
+    'http://api.wikimapia.org',
+    'https://wikimapia.org',
+    'http://wikimapia.org',
+    'https://www.wikimapia.org',
+    'http://www.wikimapia.org'
+  ];
+
+  function getCapCookiesPlugin() {
     try {
-      const CapCookies = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorCookies;
-      if (CapCookies && typeof CapCookies.setCookie === 'function') {
-        domains.forEach(url => {
-          if (uid && pwh) {
-            CapCookies.setCookie({ url, key: 'uid', value: String(uid) }).catch(() => {});
-            CapCookies.setCookie({ url, key: 'pwh', value: String(pwh) }).catch(() => {});
-          } else if (typeof CapCookies.deleteCookie === 'function') {
-            CapCookies.deleteCookie({ url, key: 'uid' }).catch(() => {});
-            CapCookies.deleteCookie({ url, key: 'pwh' }).catch(() => {});
+      return window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorCookies;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function isWikimapiaApiOrWebUrl(targetUrl) {
+    try {
+      const u = new URL(targetUrl);
+      const host = u.hostname.toLowerCase();
+      return (host === 'wikimapia.org' || host.endsWith('.wikimapia.org')) && host !== 'photos.wikimapia.org';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async function clearNativeApiCookies(targetUrl = '') {
+    const CapCookies = getCapCookiesPlugin();
+    if (!CapCookies) {
+      return { hasAnyCookies: false, hasMatchingAuth: false, cookies: {} };
+    }
+    if (targetUrl && !isWikimapiaApiOrWebUrl(targetUrl)) {
+      return { hasAnyCookies: false, hasMatchingAuth: false, cookies: {} };
+    }
+
+    const urls = [...WIKIMAPIA_API_COOKIE_URLS];
+    if (targetUrl) {
+      try {
+        const origin = new URL(targetUrl).origin;
+        if (origin && !urls.includes(origin)) urls.unshift(origin);
+      } catch (e) {}
+    }
+
+    const keysToDelete = ['PHPSESSID', 'pw', 'uid', 'pwh'];
+    const tasks = [];
+    for (const u of urls) {
+      if (typeof CapCookies.deleteCookie === 'function') {
+        for (const key of keysToDelete) {
+          tasks.push(CapCookies.deleteCookie({ url: u, key }).catch(() => {}));
+        }
+      }
+      if (typeof CapCookies.clearCookies === 'function') {
+        tasks.push(CapCookies.clearCookies({ url: u }).catch(() => {}));
+      }
+    }
+    await Promise.all(tasks);
+
+    if (targetUrl && typeof CapCookies.getCookies === 'function') {
+      let cookies = await CapCookies.getCookies({ url: targetUrl }).catch(() => null);
+      if (cookies && typeof cookies === 'object') {
+        const hasSessionLeak = !!(cookies.PHPSESSID || cookies.pw);
+        const hasStaleAuth = (cookies.uid && String(cookies.uid) !== session.uid) || (cookies.pwh && String(cookies.pwh) !== session.pwh);
+        if ((hasSessionLeak || hasStaleAuth) && typeof CapCookies.clearAllCookies === 'function') {
+          await CapCookies.clearAllCookies().catch(() => {});
+          if (session.uid && session.pwh && typeof CapCookies.setCookie === 'function') {
+            CapCookies.setCookie({ url: 'https://photos.wikimapia.org', key: 'uid', value: String(session.uid) }).catch(() => {});
+            CapCookies.setCookie({ url: 'https://photos.wikimapia.org', key: 'pwh', value: String(session.pwh) }).catch(() => {});
           }
-        });
+          cookies = await CapCookies.getCookies({ url: targetUrl }).catch(() => ({}));
+        }
+        const safeCookies = (cookies && typeof cookies === 'object') ? cookies : {};
+        const hasMatchingAuth = !!(
+          session.uid &&
+          session.pwh &&
+          String(safeCookies.uid || '') === session.uid &&
+          String(safeCookies.pwh || '') === session.pwh
+        );
+        return {
+          hasAnyCookies: Object.keys(safeCookies).length > 0,
+          hasMatchingAuth,
+          cookies: safeCookies
+        };
+      }
+    }
+
+    return { hasAnyCookies: false, hasMatchingAuth: false, cookies: {} };
+  }
+
+  function syncNativeCookies(uid, pwh) {
+    try {
+      const CapCookies = getCapCookiesPlugin();
+      if (CapCookies) {
+        if (typeof CapCookies.setCookie === 'function' && uid && pwh) {
+          CapCookies.setCookie({ url: 'https://photos.wikimapia.org', key: 'uid', value: String(uid) }).catch(() => {});
+          CapCookies.setCookie({ url: 'https://photos.wikimapia.org', key: 'pwh', value: String(pwh) }).catch(() => {});
+        } else if (typeof CapCookies.deleteCookie === 'function' && (!uid || !pwh)) {
+          CapCookies.deleteCookie({ url: 'https://photos.wikimapia.org', key: 'uid' }).catch(() => {});
+          CapCookies.deleteCookie({ url: 'https://photos.wikimapia.org', key: 'pwh' }).catch(() => {});
+        }
+        clearNativeApiCookies().catch(() => {});
       }
     } catch (e) {}
 
@@ -181,10 +263,17 @@
 
     if (CapHttp && typeof CapHttp.request === 'function' && !isBinary) {
       try {
+        const reqHeaders = { ...(headers || {}) };
+        const cookieHeaderKey = Object.keys(reqHeaders).find(k => k.toLowerCase() === 'cookie');
+        const cookieState = await clearNativeApiCookies(url);
+        if (cookieHeaderKey && cookieState.hasAnyCookies && cookieState.hasMatchingAuth && !cookieState.cookies.PHPSESSID && !cookieState.cookies.pw) {
+          delete reqHeaders[cookieHeaderKey];
+        }
+
         const reqOpts = {
           method,
           url,
-          headers,
+          headers: reqHeaders,
           connectTimeout: effectiveTimeout,
           readTimeout: effectiveTimeout,
           responseType: 'text'
@@ -193,6 +282,7 @@
           reqOpts.data = body;
         }
         const res = await CapHttp.request(reqOpts);
+        await clearNativeApiCookies(url).catch(() => {});
         const rawText = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '');
         pushDebugLog({
           method,
@@ -800,7 +890,10 @@
         }
         const errText = (data.debug && data.debug.message) || data.message || res.rawText;
         const err = new Error(`Не удалось добавить комментарий: ${errText}`);
-        if (Number(data.code) === 403 || (data.debug && Number(data.debug.code) === 403)) {
+        if (
+          Number(data.code) === 403 ||
+          (data.debug && (Number(data.debug.code) === 403 || Number(data.debug.code) === 2901))
+        ) {
           err.authError = true;
         }
         throw err;
