@@ -100,6 +100,13 @@
     'http://www.wikimapia.org'
   ];
 
+  const WIKIMAPIA_PHOTO_COOKIE_URLS = [
+    'https://photos.wikimapia.org',
+    'http://photos.wikimapia.org',
+    'https://api.photos.wikimapia.org',
+    'http://api.photos.wikimapia.org'
+  ];
+
   function getCapCookiesPlugin() {
     try {
       return window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorCookies;
@@ -108,14 +115,37 @@
     }
   }
 
-  function isWikimapiaApiOrWebUrl(targetUrl) {
+  function isWikimapiaHostUrl(targetUrl) {
     try {
-      const u = new URL(targetUrl);
-      const host = u.hostname.toLowerCase();
-      return (host === 'wikimapia.org' || host.endsWith('.wikimapia.org')) && host !== 'photos.wikimapia.org';
+      const host = new URL(targetUrl).hostname.toLowerCase();
+      return host === 'wikimapia.org' || host.endsWith('.wikimapia.org');
     } catch (e) {
       return false;
     }
+  }
+
+  function isWikimapiaPhotoUrl(targetUrl) {
+    try {
+      const host = new URL(targetUrl).hostname.toLowerCase();
+      return host === 'photos.wikimapia.org' || host === 'api.photos.wikimapia.org';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async function applyNativePhotoCookies(CapCookies, uid, pwh) {
+    if (!CapCookies) return;
+    const tasks = [];
+    for (const u of WIKIMAPIA_PHOTO_COOKIE_URLS) {
+      if (uid && pwh && typeof CapCookies.setCookie === 'function') {
+        tasks.push(CapCookies.setCookie({ url: u, key: 'uid', value: String(uid) }).catch(() => {}));
+        tasks.push(CapCookies.setCookie({ url: u, key: 'pwh', value: String(pwh) }).catch(() => {}));
+      } else if ((!uid || !pwh) && typeof CapCookies.deleteCookie === 'function') {
+        tasks.push(CapCookies.deleteCookie({ url: u, key: 'uid' }).catch(() => {}));
+        tasks.push(CapCookies.deleteCookie({ url: u, key: 'pwh' }).catch(() => {}));
+      }
+    }
+    await Promise.all(tasks);
   }
 
   async function clearNativeApiCookies(targetUrl = '') {
@@ -123,11 +153,12 @@
     if (!CapCookies) {
       return { hasAnyCookies: false, hasMatchingAuth: false, cookies: {} };
     }
-    if (targetUrl && !isWikimapiaApiOrWebUrl(targetUrl)) {
+    if (targetUrl && !isWikimapiaHostUrl(targetUrl)) {
       return { hasAnyCookies: false, hasMatchingAuth: false, cookies: {} };
     }
 
-    const urls = [...WIKIMAPIA_API_COOKIE_URLS];
+    const isPhotoTarget = !!(targetUrl && isWikimapiaPhotoUrl(targetUrl));
+    const urls = isPhotoTarget ? [...WIKIMAPIA_PHOTO_COOKIE_URLS] : [...WIKIMAPIA_API_COOKIE_URLS];
     if (targetUrl) {
       try {
         const origin = new URL(targetUrl).origin;
@@ -135,7 +166,7 @@
       } catch (e) {}
     }
 
-    const keysToDelete = ['PHPSESSID', 'pw', 'uid', 'pwh'];
+    const keysToDelete = isPhotoTarget ? ['PHPSESSID', 'pw'] : ['PHPSESSID', 'pw', 'uid', 'pwh'];
     const tasks = [];
     for (const u of urls) {
       if (typeof CapCookies.deleteCookie === 'function') {
@@ -143,7 +174,7 @@
           tasks.push(CapCookies.deleteCookie({ url: u, key }).catch(() => {}));
         }
       }
-      if (typeof CapCookies.clearCookies === 'function') {
+      if (!isPhotoTarget && typeof CapCookies.clearCookies === 'function') {
         tasks.push(CapCookies.clearCookies({ url: u }).catch(() => {}));
       }
     }
@@ -156,10 +187,7 @@
         const hasStaleAuth = (cookies.uid && String(cookies.uid) !== session.uid) || (cookies.pwh && String(cookies.pwh) !== session.pwh);
         if ((hasSessionLeak || hasStaleAuth) && typeof CapCookies.clearAllCookies === 'function') {
           await CapCookies.clearAllCookies().catch(() => {});
-          if (session.uid && session.pwh && typeof CapCookies.setCookie === 'function') {
-            CapCookies.setCookie({ url: 'https://photos.wikimapia.org', key: 'uid', value: String(session.uid) }).catch(() => {});
-            CapCookies.setCookie({ url: 'https://photos.wikimapia.org', key: 'pwh', value: String(session.pwh) }).catch(() => {});
-          }
+          await applyNativePhotoCookies(CapCookies, session.uid, session.pwh);
           cookies = await CapCookies.getCookies({ url: targetUrl }).catch(() => ({}));
         }
         const safeCookies = (cookies && typeof cookies === 'object') ? cookies : {};
@@ -180,18 +208,12 @@
     return { hasAnyCookies: false, hasMatchingAuth: false, cookies: {} };
   }
 
-  function syncNativeCookies(uid, pwh) {
+  async function syncNativeCookies(uid, pwh) {
     try {
       const CapCookies = getCapCookiesPlugin();
       if (CapCookies) {
-        if (typeof CapCookies.setCookie === 'function' && uid && pwh) {
-          CapCookies.setCookie({ url: 'https://photos.wikimapia.org', key: 'uid', value: String(uid) }).catch(() => {});
-          CapCookies.setCookie({ url: 'https://photos.wikimapia.org', key: 'pwh', value: String(pwh) }).catch(() => {});
-        } else if (typeof CapCookies.deleteCookie === 'function' && (!uid || !pwh)) {
-          CapCookies.deleteCookie({ url: 'https://photos.wikimapia.org', key: 'uid' }).catch(() => {});
-          CapCookies.deleteCookie({ url: 'https://photos.wikimapia.org', key: 'pwh' }).catch(() => {});
-        }
-        clearNativeApiCookies().catch(() => {});
+        await clearNativeApiCookies().catch(() => {});
+        await applyNativePhotoCookies(CapCookies, uid, pwh);
       }
     } catch (e) {}
 
@@ -349,6 +371,9 @@
         };
 
         if (method !== 'GET' && method !== 'HEAD') {
+          const ctKey = Object.keys(reqHeaders).find(k => k.toLowerCase() === 'content-type');
+          const ctVal = ctKey ? String(reqHeaders[ctKey] || '').toLowerCase() : '';
+
           if (capacitorFormData && capacitorDataType === 'formData') {
             reqOpts.dataType = 'formData';
             reqOpts.data = capacitorFormData;
@@ -366,7 +391,24 @@
               reqOpts.data = body;
             }
           } else if (body != null) {
-            reqOpts.data = body;
+            if (capacitorDataType) {
+              reqOpts.dataType = capacitorDataType;
+            }
+            if (
+              ctVal.includes('application/x-www-form-urlencoded') &&
+              typeof body === 'string' &&
+              capacitorDataType !== 'text'
+            ) {
+              const obj = {};
+              const sp = new URLSearchParams(body);
+              for (const [k, v] of sp.entries()) {
+                obj[k] = v;
+              }
+              reqOpts.data = obj;
+              reqOpts.dataType = 'object';
+            } else {
+              reqOpts.data = body;
+            }
           }
         }
 
@@ -375,12 +417,15 @@
         const rawText = responseType === 'arraybuffer' || responseType === 'blob'
           ? `[binary ${typeof res.data === 'string' ? res.data.length : 0} b64 chars]`
           : (typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? ''));
+        const emptyHint = (!rawText && res.headers)
+          ? `[empty; ct=${res.headers['Content-Type'] || res.headers['content-type'] || '-'}, len=${res.headers['Content-Length'] || res.headers['content-length'] || '-'}, loc=${res.headers['Location'] || res.headers['location'] || '-'}]`
+          : '';
         pushDebugLog({
           method,
           url: sanitizeUrlForLog(url),
           transport: `CapacitorHttp${reqOpts.dataType ? '(' + reqOpts.dataType + ')' : ''}`,
           status: res.status,
-          raw: rawText
+          raw: rawText || emptyHint
         });
         return {
           status: res.status,
@@ -855,14 +900,26 @@
   }
 
   function parsePhotoUploadResponse(res) {
-    const data = safeParseJson(res.rawText);
+    const raw = typeof res.rawText === 'string' ? res.rawText.trim() : '';
+    if (!raw) {
+      if (res.status === 403) {
+        const err = new Error('Сессия не авторизована (HTTP 403). Пожалуйста, войдите в Wikimapia заново.');
+        err.authError = true;
+        throw err;
+      }
+      const emptyErr = new Error(`Фотосервер вернул пустой ответ (HTTP ${res.status})`);
+      emptyErr.emptyBody = true;
+      throw emptyErr;
+    }
+
+    const data = safeParseJson(raw);
     if (!data) {
       if (res.status === 403) {
         const err = new Error('Сессия не авторизована (HTTP 403). Пожалуйста, войдите в Wikimapia заново.');
         err.authError = true;
         throw err;
       }
-      throw new Error(`Некорректный ответ сервера фото (HTTP ${res.status}): ${res.rawText.slice(0, 200)}`);
+      throw new Error(`Некорректный ответ сервера фото (HTTP ${res.status}): ${raw.slice(0, 200)}`);
     }
 
     if (!Array.isArray(data) && Number(data.code) === 403) {
@@ -871,10 +928,21 @@
       throw err;
     }
 
-    if (Array.isArray(data) && data.length > 0) {
-      const first = data[0];
+    if (!Array.isArray(data) && data.debug && data.debug.code) {
+      const msg = data.debug.message || `Ошибка фотосервера (${data.debug.code})`;
+      const err = new Error(msg);
+      if (Number(data.debug.code) === 403 || /auth|login|denied/i.test(msg)) err.authError = true;
+      throw err;
+    }
+
+    const items = Array.isArray(data)
+      ? data
+      : (Array.isArray(data.photos) ? data.photos : (data.id ? [data] : null));
+
+    if (Array.isArray(items) && items.length > 0) {
+      const first = items[0];
       if (first && Number(first.id) === 0 && Number(first.error) === 4) {
-        const boundaryErr = new Error('Ошибка multipart/boundary: сервер не увидел поле files[] (error 4)');
+        const boundaryErr = new Error('Ошибка multipart/boundary: сервер не увидел файл (error 4)');
         boundaryErr.boundaryError = true;
         throw boundaryErr;
       }
@@ -889,11 +957,26 @@
         throw err;
       }
       if (first && Number(first.id) > 0) {
-        return normalizePhotoResponseList(data);
+        return normalizePhotoResponseList(items);
       }
     }
 
-    throw new Error(`Неожиданный ответ фотосервера: ${res.rawText.slice(0, 300)}`);
+    throw new Error(`Неожиданный ответ фотосервера: ${raw.slice(0, 300)}`);
+  }
+
+  function buildMultipartBinaryPayload(fieldName, fileName, mimeType, fileBytes, boundary) {
+    const enc = new TextEncoder();
+    const headBytes = enc.encode(
+      `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="${fieldName}"; filename="${fileName}"\r\n` +
+      `Content-Type: ${mimeType}\r\n\r\n`
+    );
+    const tailBytes = enc.encode(`\r\n--${boundary}--\r\n`);
+    const bodyBytes = new Uint8Array(headBytes.length + fileBytes.length + tailBytes.length);
+    bodyBytes.set(headBytes, 0);
+    bodyBytes.set(fileBytes, headBytes.length);
+    bodyBytes.set(tailBytes, headBytes.length + fileBytes.length);
+    return bodyBytes;
   }
 
   async function upload_photo(objectId, fileOrBlob, opts = {}) {
@@ -916,79 +999,124 @@
       throw new Error(`Размер JPEG (${compressed.blob.size} байт) превышает лимит ${config.maxPhotoBytes} байт`);
     }
 
-    const url = `${config.photosUrl}?object_id=${encodeURIComponent(id)}`;
+    const apiKey = resolveApiKey(opts.apiKey);
+    const uploaderUrlHttps = `${config.photosUrl}?object_id=${encodeURIComponent(id)}`;
+    const uploaderUrlHttp = uploaderUrlHttps.replace(/^https:\/\//i, 'http://');
+    const apiPhotoHttp = apiKey
+      ? `http://api.photos.wikimapia.org/?function=place.addphoto&format=json&key=${encodeURIComponent(apiKey)}&place_id=${encodeURIComponent(id)}`
+      : '';
+    const apiPhotoHttps = apiKey
+      ? `https://api.photos.wikimapia.org/?function=place.addphoto&format=json&key=${encodeURIComponent(apiKey)}&place_id=${encodeURIComponent(id)}`
+      : '';
+
     const fileBytes = new Uint8Array(await compressed.blob.arrayBuffer());
     const hasNativeHttp = isCapacitorRuntime();
 
     if (hasNativeHttp) {
-      syncNativeCookies(session.uid, session.pwh);
-      const boundary = '----WMPhotoBoundary' + Date.now().toString(16) + Math.random().toString(16).slice(2);
-      const enc = new TextEncoder();
-      const headBytes = enc.encode(
-        `--${boundary}\r\n` +
-        `Content-Disposition: form-data; name="files[]"; filename="photo.jpg"\r\n` +
-        `Content-Type: image/jpeg\r\n\r\n`
-      );
-      const tailBytes = enc.encode(`\r\n--${boundary}--\r\n`);
-
-      const bodyBytes = new Uint8Array(headBytes.length + fileBytes.length + tailBytes.length);
-      bodyBytes.set(headBytes, 0);
-      bodyBytes.set(fileBytes, headBytes.length);
-      bodyBytes.set(tailBytes, headBytes.length + fileBytes.length);
-
+      await syncNativeCookies(session.uid, session.pwh);
       const fileBase64 = uint8ToBase64(fileBytes);
-      const formParts = [
-        {
-          key: 'files[]',
-          value: fileBase64,
-          type: 'base64File',
-          contentType: 'image/jpeg',
-          fileName: 'photo.jpg'
-        }
+
+      const uploadTargets = [
+        { url: uploaderUrlHttps, field: 'files[]' },
+        ...(apiPhotoHttp ? [{ url: apiPhotoHttp, field: 'files' }, { url: apiPhotoHttp, field: 'files[]' }] : []),
+        ...(apiPhotoHttps ? [{ url: apiPhotoHttps, field: 'files' }] : []),
+        ...(uploaderUrlHttp !== uploaderUrlHttps ? [{ url: uploaderUrlHttp, field: 'files[]' }] : [])
       ];
 
-      // Попытка 1: нативная отправка бинарного multipart/form-data с явными Cookie и User-Agent
-      try {
-        const res = await httpRequest({
-          method: 'POST',
-          url,
-          headers: {
-            'Content-Type': `multipart/form-data; boundary=${boundary}`,
-            'User-Agent': config.userAgent,
-            'Cookie': getCookieHeader()
-          },
-          body: bodyBytes,
-          isBinary: true,
-          capacitorDataType: 'file',
-          timeoutMs: opts.timeoutMs
-        });
-        return parsePhotoUploadResponse(res);
-      } catch (err) {
-        if (err && (err.authError || err.photoErrorCode)) throw err;
-        // Попытка 2: CapacitorHttp dataType: 'formData' (для версий Capacitor 5.2+/6/7)
-        const resForm = await httpRequest({
-          method: 'POST',
-          url,
-          headers: {
-            'Content-Type': `multipart/form-data; boundary=${boundary}`,
-            'User-Agent': config.userAgent,
-            'Cookie': getCookieHeader()
-          },
-          isBinary: true,
-          capacitorDataType: 'formData',
-          capacitorFormData: formParts,
-          timeoutMs: opts.timeoutMs
-        });
-        return parsePhotoUploadResponse(resForm);
+      let lastErr = null;
+      for (const tgt of uploadTargets) {
+        // 1) CapacitorHttp dataType: 'formData' с форматом boundary как в native-bridge.ts
+        const tsBoundary = `--${Date.now()}${Math.floor(Math.random() * 1000)}`;
+        try {
+          const resForm = await httpRequest({
+            method: 'POST',
+            url: tgt.url,
+            headers: {
+              'Content-Type': `multipart/form-data; boundary=${tsBoundary}`,
+              'User-Agent': config.userAgent,
+              'Cookie': getCookieHeader()
+            },
+            isBinary: true,
+            capacitorDataType: 'formData',
+            capacitorFormData: [
+              {
+                key: tgt.field,
+                value: fileBase64,
+                type: 'base64File',
+                contentType: 'image/jpeg',
+                fileName: 'photo.jpg'
+              }
+            ],
+            timeoutMs: opts.timeoutMs
+          });
+          return parsePhotoUploadResponse(resForm);
+        } catch (err) {
+          if (err && (err.authError || err.photoErrorCode)) throw err;
+          lastErr = err;
+        }
+
+        // 2) Нативный multipart-буфер через dataType: 'file' (boundary как в WMPhotoUploader.java)
+        const rawBoundary = '------------------------WmModB' + Date.now();
+        const bodyBytes = buildMultipartBinaryPayload(tgt.field, 'photo.jpg', 'image/jpeg', fileBytes, rawBoundary);
+        try {
+          const resRaw = await httpRequest({
+            method: 'POST',
+            url: tgt.url,
+            headers: {
+              'Content-Type': `multipart/form-data; boundary=${rawBoundary}`,
+              'User-Agent': config.userAgent,
+              'Cookie': getCookieHeader()
+            },
+            body: bodyBytes,
+            isBinary: true,
+            capacitorDataType: 'file',
+            timeoutMs: opts.timeoutMs
+          });
+          return parsePhotoUploadResponse(resRaw);
+        } catch (err) {
+          if (err && (err.authError || err.photoErrorCode)) throw err;
+          lastErr = err;
+        }
       }
+
+      // 3) Фолбэк на нативный fetch (если в сборке включён CapacitorHttp fetch-patch)
+      try {
+        const fd = new FormData();
+        fd.append('files[]', compressed.blob, 'photo.jpg');
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), Number(opts.timeoutMs || config.timeoutMs) || 18000);
+        try {
+          const fetchRes = await fetch(uploaderUrlHttps, {
+            method: 'POST',
+            body: fd,
+            credentials: 'include',
+            signal: ctl.signal
+          });
+          const rawText = await fetchRes.text();
+          pushDebugLog({
+            method: 'POST',
+            url: sanitizeUrlForLog(uploaderUrlHttps),
+            transport: 'fetch(fallback)',
+            status: fetchRes.status,
+            raw: rawText
+          });
+          return parsePhotoUploadResponse({ status: fetchRes.status, ok: fetchRes.ok, rawText });
+        } finally {
+          clearTimeout(t);
+        }
+      } catch (fetchErr) {
+        if (fetchErr && (fetchErr.authError || fetchErr.photoErrorCode)) throw fetchErr;
+      }
+
+      throw lastErr || new Error('Не удалось загрузить фото на сервер');
     }
 
-    // Фолбэк для обычного браузера (WebView/PWA без CapacitorHttp)
+    // Обычный браузер (WebView/PWA без CapacitorHttp)
     const fd = new FormData();
     fd.append('files[]', compressed.blob, 'photo.jpg');
     const res = await httpRequest({
       method: 'POST',
-      url,
+      url: uploaderUrlHttps,
       browserFormData: fd,
       isBinary: true,
       credentials: 'include',
@@ -1086,16 +1214,42 @@
   // =========================================================================
   // 3. СОЗДАНИЕ И РЕДАКТИРОВАНИЕ ОБЪЕКТА (place.update)
   // =========================================================================
-  function formatPolygonLonLat(polygon) {
+  function formatPolygonLonLat(polygon, closeRing = false) {
     if (typeof polygon === 'string') return polygon.trim();
     if (!Array.isArray(polygon) || polygon.length < 3) return '';
-    return polygon.map(pt => {
-      if (Array.isArray(pt)) {
-        return `${Number(pt[1]).toFixed(6)},${Number(pt[0]).toFixed(6)}`;
+    const coords = [];
+    for (let i = 0; i < polygon.length; i++) {
+      const pt = polygon[i];
+      if (!pt) continue;
+      const lat = Number(Array.isArray(pt) ? pt[0] : pt.lat);
+      const lon = Number(Array.isArray(pt) ? pt[1] : (pt.lon !== undefined ? pt.lon : pt.lng));
+      if (!isFinite(lat) || !isFinite(lon)) continue;
+      const pair = `${lon.toFixed(6)},${lat.toFixed(6)}`;
+      if (coords.length === 0 || coords[coords.length - 1] !== pair) {
+        coords.push(pair);
       }
-      const lon = pt.lon !== undefined ? pt.lon : pt.lng;
-      return `${Number(lon).toFixed(6)},${Number(pt.lat).toFixed(6)}`;
-    }).join(',');
+    }
+    if (coords.length > 2 && coords[0] === coords[coords.length - 1]) {
+      coords.pop();
+    }
+    if (coords.length < 3) return '';
+    if (closeRing) {
+      coords.push(coords[0]);
+    }
+    return coords.join(',');
+  }
+
+  function buildMultipartFieldsBody(params, boundary) {
+    let bodyStr = '';
+    for (const [k, v] of params.entries()) {
+      bodyStr +=
+        `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="${k}"\r\n` +
+        `Content-Type: text/plain; charset=UTF-8\r\n\r\n` +
+        `${v}\r\n`;
+    }
+    bodyStr += `--${boundary}--\r\n`;
+    return bodyStr;
   }
 
   function formatPointLatLon(point) {
@@ -1212,74 +1366,124 @@
       });
     }
 
-    bodyParams.set('time', computePlaceUpdateTimeParam(bodyParams));
+    const buildParamsForPolygon = (polyOverride) => {
+      const p = new URLSearchParams(bodyParams.toString());
+      if (polyOverride === null) {
+        p.delete('polygon');
+      } else if (typeof polyOverride === 'string' && polyOverride) {
+        p.set('polygon', polyOverride);
+      }
+      p.set('time', computePlaceUpdateTimeParam(p));
+      return p;
+    };
+
+    const parseUpdatePlaceResponse = (res) => {
+      const data = safeParseJson(res.rawText);
+      if (!data) {
+        throw new Error(`Некорректный ответ (HTTP ${res.status}): ${res.rawText.slice(0, 200)}`);
+      }
+      if (data.debug && data.debug.code) {
+        const msg = data.debug.message || `Ошибка API (${data.debug.code})`;
+        const err = new Error(msg);
+        if (Number(data.debug.code) === 403 || /auth|login|permission/i.test(msg)) err.authError = true;
+        throw err;
+      }
+      if (data.error) {
+        throw new Error(typeof data.error === 'string' ? data.error : JSON.stringify(data.error));
+      }
+
+      const respCode = data.code != null ? Number(data.code) : null;
+      if (respCode !== null && respCode !== 20) {
+        const codeMsg = UPDATE_PLACE_CODES[respCode] || data.message || `Ошибка сохранения (код ${respCode})`;
+        const err = new Error(codeMsg);
+        err.updateCode = respCode;
+        if (respCode === 24 || respCode === 403) err.authError = true;
+        throw err;
+      }
+
+      const objectId = Number(
+        (data.action && data.action.objectId) ||
+        data.id ||
+        (data.place && data.place.id) ||
+        (data.object && data.object.id) ||
+        (isEdit ? placeId : 0)
+      );
+
+      if (respCode === 20 || objectId > 0) {
+        if (objectId > 0 && WM.api && typeof WM.api.invalidatePlace === 'function') {
+          WM.api.invalidatePlace(objectId);
+        }
+        return {
+          id: objectId,
+          code: respCode || 20,
+          message: UPDATE_PLACE_CODES[20],
+          raw: data
+        };
+      }
+
+      throw new Error(`Неожиданный ответ place.update: ${res.rawText.slice(0, 300)}`);
+    };
 
     const preferredBase = config.preferHttpForWrite ? config.httpApiUrl : config.apiUrl;
     const bases = buildApiUrlCandidates(preferredBase);
-    let lastErr = null;
+    const hasNativeHttp = isCapacitorRuntime();
 
+    const closedPolyStr = polygonStr ? formatPolygonLonLat(placeData.polygon, true) : '';
+    const variants = [{ poly: undefined, mode: 'urlencoded' }];
+    if (hasNativeHttp) {
+      variants.push({ poly: undefined, mode: 'multipart' });
+      variants.push({ poly: undefined, mode: 'urlencoded-text' });
+    }
+    if (closedPolyStr && closedPolyStr !== polygonStr) {
+      variants.push({ poly: closedPolyStr, mode: 'urlencoded' });
+      if (hasNativeHttp) variants.push({ poly: closedPolyStr, mode: 'multipart' });
+    }
+    if (isEdit && polygonStr && !placeData.polygonModified) {
+      variants.push({ poly: null, mode: 'urlencoded' });
+      if (hasNativeHttp) variants.push({ poly: null, mode: 'multipart' });
+    }
+
+    let lastErr = null;
     for (const base of bases) {
-      const url = `${base}?function=place.update&key=${encodeURIComponent(apiKey)}`;
-      try {
-        const res = await httpRequest({
-          method: 'POST',
-          url,
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      const url = `${base}?function=place.update&format=json&key=${encodeURIComponent(apiKey)}`;
+      for (const variant of variants) {
+        const curParams = buildParamsForPolygon(variant.poly);
+        try {
+          let headers = {
+            'Content-Type': 'application/x-www-form-urlencoded',
             'User-Agent': config.userAgent,
             'Cookie': getCookieHeader()
-          },
-          body: bodyParams.toString(),
-          timeoutMs: opts.timeoutMs
-        });
-
-        const data = safeParseJson(res.rawText);
-        if (!data) {
-          throw new Error(`Некорректный ответ (HTTP ${res.status}): ${res.rawText.slice(0, 200)}`);
-        }
-        if (data.debug && data.debug.code) {
-          const msg = data.debug.message || `Ошибка API (${data.debug.code})`;
-          const err = new Error(msg);
-          if (Number(data.debug.code) === 403 || /auth|login|permission/i.test(msg)) err.authError = true;
-          throw err;
-        }
-        if (data.error) {
-          throw new Error(typeof data.error === 'string' ? data.error : JSON.stringify(data.error));
-        }
-
-        const respCode = data.code != null ? Number(data.code) : null;
-        if (respCode !== null && respCode !== 20) {
-          const codeMsg = UPDATE_PLACE_CODES[respCode] || data.message || `Ошибка сохранения (код ${respCode})`;
-          const err = new Error(codeMsg);
-          err.updateCode = respCode;
-          if (respCode === 24 || respCode === 403) err.authError = true;
-          throw err;
-        }
-
-        const objectId = Number(
-          (data.action && data.action.objectId) ||
-          data.id ||
-          (data.place && data.place.id) ||
-          (data.object && data.object.id) ||
-          (isEdit ? placeId : 0)
-        );
-
-        if (respCode === 20 || objectId > 0) {
-          if (objectId > 0 && WM.api && typeof WM.api.invalidatePlace === 'function') {
-            WM.api.invalidatePlace(objectId);
-          }
-          return {
-            id: objectId,
-            code: respCode || 20,
-            message: UPDATE_PLACE_CODES[20],
-            raw: data
           };
-        }
+          let body = curParams.toString();
+          let capacitorDataType = variant.mode === 'urlencoded-text' ? 'text' : null;
 
-        throw new Error(`Неожиданный ответ place.update: ${res.rawText.slice(0, 300)}`);
-      } catch (err) {
-        lastErr = err;
-        if (err.authError || err.updateCode != null) throw err;
+          if (variant.mode === 'multipart') {
+            const boundary = '----WMPlaceBoundary' + Date.now().toString(16) + Math.random().toString(16).slice(2);
+            headers['Content-Type'] = `multipart/form-data; boundary=${boundary}`;
+            body = buildMultipartFieldsBody(curParams, boundary);
+            capacitorDataType = null;
+          }
+
+          const res = await httpRequest({
+            method: 'POST',
+            url,
+            headers,
+            body,
+            capacitorDataType,
+            timeoutMs: opts.timeoutMs
+          });
+          return parseUpdatePlaceResponse(res);
+        } catch (err) {
+          lastErr = err;
+          if (err.authError) throw err;
+          // Если это не ошибка полигона/проверки и не сбой парсинга POST-тела — не повторяем другие варианты формата
+          if (err.updateCode != null && err.updateCode !== 6 && err.updateCode !== 5) {
+            throw err;
+          }
+        }
+      }
+      if (lastErr && lastErr.updateCode != null) {
+        throw lastErr;
       }
     }
 
