@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'wm-shell-v124';
+const SHELL_CACHE = 'wm-shell-v125';
 const FALLBACK_CACHE = 'wm-fallback-v2';
 const TILES_CACHE = 'wm-tiles-v1';
 const MAX_CACHED_TILES = 15000;
@@ -38,12 +38,15 @@ const ASSETS_TO_CACHE = [
   'js/geomag.js',
   'js/tz.js',
   'js/api.js',
+  'js/wmWrite.js',
+  'js/photoEditor.js',
   'js/loader.js',
   'js/view.js',
   'js/picker.js',
   'js/ui.js',
   'js/markers.js',
   'js/imageOverlay.js',
+  'js/puppetWarp.js',
   'js/offlineArchives.js',
   'js/vectorOverlays.js',
   'js/pmtilesConverter.js',
@@ -88,6 +91,7 @@ const ASSETS_TO_CACHE = [
   'js/customTileMaps.js',
   'js/appProfiles.js',
   'js/plugins.js',
+  'js/perfLogger.js',
   'js/main.js',
 
   // Лениво подгружаемые модули 3D-редакторов и полёта
