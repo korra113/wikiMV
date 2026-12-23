@@ -12826,6 +12826,93 @@ body.wm-ui-hidden .visual-compass-hud {
   font-size: 12px;
   font-weight: 600;
   color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.qm-preset-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+
+.qm-preset-select {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  height: 30px;
+  border-radius: 6px;
+}
+
+.qm-preset-icon-btn {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-primary);
+  color: var(--text-main);
+  font-size: 14px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.qm-preset-icon-btn:hover,
+.qm-preset-icon-btn.active {
+  background: var(--accent-bg);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.qm-preset-icon-btn.danger:hover {
+  background: var(--danger-bg);
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
+.qm-preset-save-box {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 0 2px;
+}
+
+.qm-preset-name-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 4px 9px;
+  font-size: 12px;
+  border-radius: 6px;
+}
+
+.qm-preset-save-ok,
+.qm-preset-save-cancel {
+  height: 30px;
+  padding: 0 10px;
+  font-size: 12.5px;
+  border-radius: 6px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+[data-theme="night-vision"] .qm-preset-icon-btn,
+[data-theme="night-vision"] .qm-preset-select,
+[data-theme="night-vision"] .qm-preset-name-input {
+  background: #120303;
+  border-color: #3b0707;
+  color: #f87171;
 }
 
 .qm-size-segmented {
@@ -21234,6 +21321,166 @@ body.sheet-open .square-btn-top {
 [data-theme="night-vision"] .wm-auth-bar,
 [data-theme="night-vision"] .wm-comment-composer,
 [data-theme="night-vision"] .wm-write-log-pre {
+  background: #120303;
+  border-color: #3b0707;
+}
+
+/* Управление фото в галерее объекта */
+.photo-card-action-btn {
+  position: absolute;
+  top: 5px;
+  left: 5px;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(15, 23, 42, 0.72);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  padding: 0;
+  cursor: pointer;
+  z-index: 3;
+  touch-action: manipulation;
+  transition: background 0.15s ease, transform 0.12s ease;
+}
+.photo-card-action-btn:hover {
+  background: var(--danger, #ef4444);
+}
+.photo-card-action-btn.is-restore {
+  background: rgba(16, 185, 129, 0.88);
+}
+.photo-card-action-btn.is-restore:hover {
+  background: #059669;
+}
+.photo-card.is-wm-deleted img {
+  opacity: 0.42;
+  filter: grayscale(1);
+}
+.photo-card-deleted-badge {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: rgba(239, 68, 68, 0.9);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 800;
+  padding: 3px 8px;
+  border-radius: 8px;
+  pointer-events: none;
+  z-index: 2;
+}
+
+/* Модальное окно создания/редактирования объекта Wikimapia */
+#modal-wm-place-editor {
+  z-index: 3350 !important;
+}
+.wm-pe-modal-box {
+  max-width: 500px !important;
+  width: 95vw;
+}
+.wm-pe-geom-card {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wm-pe-geom-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 700;
+}
+.wm-pe-geom-badge {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--accent);
+  background: var(--accent-bg);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 8px;
+}
+.wm-pe-geom-tabs {
+  display: flex;
+  gap: 6px;
+}
+.wm-pe-geom-tab {
+  flex: 1;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-primary);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.wm-pe-geom-tab.active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+.wm-pe-geom-info {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+.wm-pe-geom-actions {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.wm-pe-cat-list {
+  max-height: 155px;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+}
+.wm-pe-addr-grid {
+  display: grid;
+  grid-template-columns: 1.8fr 1fr;
+  gap: 8px;
+}
+.wm-pe-streets-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+  max-height: 110px;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+}
+.wm-pe-street-chip {
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-primary);
+  color: var(--text-main);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.wm-pe-street-chip:hover,
+.wm-pe-street-chip.active {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+[data-theme="night-vision"] .wm-pe-geom-card,
+[data-theme="night-vision"] .wm-pe-cat-list,
+[data-theme="night-vision"] .wm-pe-streets-list {
   background: #120303;
   border-color: #3b0707;
 }
