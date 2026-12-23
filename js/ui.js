@@ -8103,6 +8103,7 @@ function getExtraWeatherForDate(targetDate, isToday, refLat, refLng) {
 
       try {
         const payload = buildEditPayloadFromDetail(obj, d, curLang);
+        delete payload.polygon;
         payload.photo_actions = [{ action: willRestore ? 0 : 1, photo_id: p.id }];
         await writeApi.edit_place(obj.id, payload);
         p._wmDeleted = !willRestore;
@@ -14164,7 +14165,9 @@ el('button', {
     };
 
     if (peState.geomType === 'polygon') {
-      payload.polygon = peState.polygon.map(p => ({ lat: Number(p.lat), lng: Number(p.lng) }));
+      if (peState.mode !== 'edit' || peState.polygonModified) {
+        payload.polygon = peState.polygon.map(p => ({ lat: Number(p.lat), lng: Number(p.lng) }));
+      }
     } else if (peState.geomType === 'point') {
       payload.point = [Number(peState.lat), Number(peState.lon)];
     } else if (peState.geomType === 'parent') {
@@ -14293,6 +14296,7 @@ el('button', {
         (pts) => {
           if (peState) {
             peState.polygon = pts;
+            peState.polygonModified = true;
             if (peState.geomType === 'point') peState.geomType = 'polygon';
             renderPeGeometryUI();
           }
@@ -14454,6 +14458,7 @@ el('button', {
       placeId,
       geomType,
       polygon,
+      polygonModified: false,
       lat,
       lon,
       parentId,
