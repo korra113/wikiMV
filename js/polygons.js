@@ -153,6 +153,201 @@
   let isZoomAnimating = false;
   let lastZoomEndAt = 0;
 
+  // Отслеживание мультитач-касаний, начатых на панели полигонов (#poly-hud)
+  const hudTouchIds = new Set();
+  let hudTouchTrackerInstalled = false;
+
+  function syncAliveHudTouches(e) {
+    if (!hudTouchIds.size || !e || !e.touches) return;
+    const alive = new Set();
+    for (let i = 0; i < e.touches.length; i++) {
+      alive.add(e.touches[i].identifier);
+    }
+    for (const id of Array.from(hudTouchIds)) {
+      if (!alive.has(id)) hudTouchIds.delete(id);
+    }
+  }
+
+  function isTouchOnHud(touch) {
+    if (!touch) return false;
+    if (hudTouchIds.has(touch.identifier)) return true;
+    const hud = $('poly-hud');
+    if (hud && !hud.hidden && touch.target && touch.target.nodeType === 1) {
+      return hud.contains(touch.target);
+    }
+    return false;
+  }
+
+  function filterNonHudTouches(touchList) {
+    if (!touchList) return [];
+    const out = [];
+    for (let i = 0; i < touchList.length; i++) {
+      if (!isTouchOnHud(touchList[i])) out.push(touchList[i]);
+    }
+    return out;
+  }
+
+  function makeTouchEventProxy(origEvent, filteredTouches) {
+    return new Proxy(origEvent, {
+      get(target, prop) {
+        if (prop === 'touches') return filteredTouches;
+        const val = Reflect.get(target, prop, target);
+        return typeof val === 'function' ? val.bind(target) : val;
+      }
+    });
+  }
+
+  function installHudTouchTracker() {
+    if (hudTouchTrackerInstalled) return;
+    hudTouchTrackerInstalled = true;
+
+    document.addEventListener('touchstart', (e) => {
+      syncAliveHudTouches(e);
+      if (!e.changedTouches) return;
+      const hud = $('poly-hud');
+      if (!hud || hud.hidden) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        const t = e.changedTouches[i];
+        if (t.target && t.target.nodeType === 1 && hud.contains(t.target)) {
+          hudTouchIds.add(t.identifier);
+        }
+      }
+    }, { capture: true, passive: true });
+
+    const onTouchFinish = (e) => {
+      if (e.changedTouches) {
+        for (let i = 0; i < e.changedTouches.length; i++) {
+          hudTouchIds.delete(e.changedTouches[i].identifier);
+        }
+      }
+      syncAliveHudTouches(e);
+    };
+
+    document.addEventListener('touchend', onTouchFinish, { capture: true, passive: true });
+    document.addEventListener('touchcancel', onTouchFinish, { capture: true, passive: true });
+  }
+
+  function installMapMultitouchPatches() {
+    if (!map) return;
+
+    const dragging = map.dragging;
+    const d = dragging && dragging._draggable;
+    if (d && !d._wmPolyMultitouchPatched) {
+      d._wmPolyMultitouchPatched = true;
+      const wasEnabled = !!d._enabled;
+      if (wasEnabled) d.disable();
+
+      const origOnDown = d._onDown;
+      const origOnMove = d._onMove;
+      const origOnUp = d._onUp;
+
+      d._onDown = function (e) {
+        if (e && e.touches) {
+          const mapTouches = filterNonHudTouches(e.touches);
+          if (!mapTouches.length) return;
+          if (mapTouches.length === 1) {
+            if (this._moving && this._wmDragTouchId === mapTouches[0].identifier) return;
+            this._wmDragTouchId = mapTouches[0].identifier;
+          } else {
+            this._wmDragTouchId = null;
+          }
+          return origOnDown.call(this, makeTouchEventProxy(e, mapTouches));
+        }
+        this._wmDragTouchId = null;
+        return origOnDown.call(this, e);
+      };
+
+      d._onMove = function (e) {
+        if (e && e.touches) {
+          const mapTouches = filterNonHudTouches(e.touches);
+          if (!mapTouches.length) return;
+          return origOnMove.call(this, makeTouchEventProxy(e, mapTouches));
+        }
+        return origOnMove.call(this, e);
+      };
+
+      d._onUp = function (e) {
+        if (e && e.touches) {
+          const mapTouches = filterNonHudTouches(e.touches);
+          if (mapTouches.length > 0) {
+            if (this._wmDragTouchId != null && mapTouches.some(t => t.identifier === this._wmDragTouchId)) {
+              return;
+            }
+          }
+        }
+        this._wmDragTouchId = null;
+        return origOnUp.call(this, e);
+      };
+
+      if (wasEnabled) d.enable();
+    }
+
+    const tz = map.touchZoom;
+    if (tz && !tz._wmPolyMultitouchPatched) {
+      tz._wmPolyMultitouchPatched = true;
+      const wasTzEnabled = !!tz._enabled;
+      if (wasTzEnabled) tz.disable();
+
+      const origTzStart = tz._onTouchStart;
+      const origTzMove = tz._onTouchMove;
+      const origTzEnd = tz._onTouchEnd;
+
+      tz._onTouchStart = function (e) {
+        if (e && e.touches) {
+          const mapTouches = filterNonHudTouches(e.touches);
+          if (mapTouches.length !== 2) return;
+          return origTzStart.call(this, makeTouchEventProxy(e, mapTouches));
+        }
+        return origTzStart.call(this, e);
+      };
+
+      tz._onTouchMove = function (e) {
+        if (e && e.touches) {
+          const mapTouches = filterNonHudTouches(e.touches);
+          if (mapTouches.length !== 2) return;
+          return origTzMove.call(this, makeTouchEventProxy(e, mapTouches));
+        }
+        return origTzMove.call(this, e);
+      };
+
+      tz._onTouchEnd = function (e) {
+        if (e && e.touches) {
+          const mapTouches = filterNonHudTouches(e.touches);
+          if (mapTouches.length >= 2) return;
+        }
+        return origTzEnd.call(this, e);
+      };
+
+      if (wasTzEnabled) tz.enable();
+    }
+  }
+
+  function bindMultitouchButton(btn, handler) {
+    if (!btn) return;
+    let lastTouchAct = 0;
+
+    btn.addEventListener('touchstart', (e) => {
+      if (btn.disabled) return;
+      e.preventDefault();
+      e.stopPropagation();
+      lastTouchAct = Date.now();
+      btn.classList.add('is-touch-active');
+      handler(e);
+    }, { passive: false });
+
+    const clearTouchActive = (e) => {
+      btn.classList.remove('is-touch-active');
+      if (e && e.stopPropagation) e.stopPropagation();
+    };
+    btn.addEventListener('touchend', clearTouchActive, { passive: true });
+    btn.addEventListener('touchcancel', clearTouchActive, { passive: true });
+
+    btn.onclick = (e) => {
+      if (Date.now() - lastTouchAct < 500) return;
+      handler(e);
+    };
+  }
+
   // Слои Leaflet
   let canvasRenderer = null;
   let polyLayerGroup = null;
@@ -1459,6 +1654,10 @@
         lastActiveLabelKey = '';
       }
       return;
+    }
+
+    if (canvasRenderer && canvasRenderer._map && !map._animatingZoom && map.dragging && map.dragging.moving && map.dragging.moving()) {
+      canvasRenderer._update();
     }
 
     const zoom = map.getZoom();
@@ -3076,6 +3275,7 @@ function renderHighlight() {
         font-family: inherit;
         user-select: none;
         -webkit-user-select: none;
+        -webkit-touch-callout: none;
       }
       .wm-poly-hud[hidden],
       .wm-poly-hud [hidden] { display: none !important; }
@@ -3390,6 +3590,11 @@ function renderHighlight() {
       }
       .wm-poly-btn.danger {
         color: var(--danger, #ef4444);
+      }
+      .wm-poly-btn.is-touch-active,
+      .wm-poly-btn:active:not(:disabled) {
+        transform: scale(0.93);
+        filter: brightness(0.92);
       }
 
       /* Маркеры вершин и середин */
@@ -4750,6 +4955,11 @@ function renderHighlight() {
       document.body.appendChild(hud);
       L.DomEvent.disableClickPropagation(hud);
       L.DomEvent.disableScrollPropagation(hud);
+      ['touchstart', 'touchmove', 'touchend', 'touchcancel'].forEach(evtName => {
+        hud.addEventListener(evtName, (ev) => {
+          ev.stopPropagation();
+        }, { passive: true });
+      });
     }
 
     if (!$('modal-poly-manager')) {
@@ -5074,7 +5284,9 @@ function renderHighlight() {
     if ($('btn-poly-note-clear')) $('btn-poly-note-clear').hidden = noteVal.length === 0;
 
     // Вкладка Wikimapia
-    syncHudWmTab(active);
+    if (isDrawerExpanded && activeTab === 'wm') {
+      syncHudWmTab(active);
+    }
 
     // Расширения от будущих модулей
     renderExtensionActions(active);
@@ -5824,6 +6036,10 @@ function renderHighlight() {
       const toggleBtn = $('btn-poly-toggle-drawer');
       toggleBtn.classList.toggle('active', isDrawerExpanded);
       toggleBtn.title = isDrawerExpanded ? 'Свернуть в минималистичный вид' : 'Развернуть настройки';
+      if (isDrawerExpanded && activeTab === 'wm') {
+        const active = getActivePolygon();
+        if (active) syncHudWmTab(active);
+      }
     };
 
     const switchTab = (tab) => {
@@ -6368,7 +6584,7 @@ function renderHighlight() {
 
     $('btn-poly-fit').onclick = () => focusPolygon(activePolyId);
 
-    $('btn-poly-add-cross').onclick = () => {
+    bindMultitouchButton($('btn-poly-add-cross'), () => {
       if (!map) return;
       if (drawMode === 'freehand') {
         setFreehandArmed(!freehandArmed);
@@ -6380,8 +6596,8 @@ function renderHighlight() {
       }
       if (!isEditing) return;
       addPointToActive(map.getCenter());
-    };
-    $('btn-poly-undo').onclick = undoLastPoint;
+    });
+    bindMultitouchButton($('btn-poly-undo'), undoLastPoint);
     $('btn-poly-del').onclick = deleteCurrentPolygon;
     $('btn-poly-finish').onclick = () => {
       if (drawMode === 'crosshair_trace' && isTracingCrosshair) {
@@ -8451,6 +8667,8 @@ function renderHighlight() {
     ensureStyles();
     ensureDOM();
     bindUIEvents();
+    installHudTouchTracker();
+    installMapMultitouchPatches();
 
     isOpen = true;
     isEditing = true;
@@ -8593,6 +8811,8 @@ function renderHighlight() {
     ensureStyles();
     ensureDOM();
     bindUIEvents();
+    installHudTouchTracker();
+    installMapMultitouchPatches();
 
 
 
@@ -8655,6 +8875,8 @@ function renderHighlight() {
     isToolOpen: () => isOpen,
     isManagerOpen: () => !!($('modal-poly-manager')?.classList.contains('open')),
     onMapClick,
+    isHudTouch: isTouchOnHud,
+    filterMapTouches: filterNonHudTouches,
     isClickable: () => !!settings.clickable,
     setClickable: (val) => {
       settings.clickable = !!val;
