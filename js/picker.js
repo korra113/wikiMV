@@ -34,6 +34,13 @@
   let touchStartPos = null;
   let touchMoved = false;
 
+  function getMapTouches(touchList) {
+    if (WM.polygons && WM.polygons.filterMapTouches) {
+      return WM.polygons.filterMapTouches(touchList);
+    }
+    return touchList;
+  }
+
   function isInteractiveMarker(target) {
     if (target && target.closest) {
       if (target.closest('.wm-inat-pin-anchor, .wm-inat-bubble, .wm-inat-div-icon, .wm-inat-pin-compact')) {
@@ -490,7 +497,9 @@
         lastTouchTime = Date.now();
         if (touchPreviewTimer) { clearTimeout(touchPreviewTimer); touchPreviewTimer = null; }
 
-        if (e.touches.length !== 1) {
+        const mapTouches = getMapTouches(e.touches);
+        if (mapTouches.length !== 1) {
+          if (mapTouches.length === 0) return;
           if (pendingTapTimer) { clearTimeout(pendingTapTimer); pendingTapTimer = null; }
           if (isDoubleTapDragging) {
             isDoubleTapDragging = false;
@@ -503,7 +512,7 @@
           return;
         }
 
-        const t = e.touches[0];
+        const t = mapTouches[0];
         const pt = L.point(t.clientX, t.clientY);
         const now = Date.now();
         touchStartPos = pt;
@@ -574,9 +583,10 @@
       container.addEventListener('touchmove', e => {
         lastTouchTime = Date.now();
         if (WM.polygons && WM.polygons.isFreehandActive && WM.polygons.isFreehandActive()) return;
-        if (e.touches.length !== 1) return;
+        const mapTouches = getMapTouches(e.touches);
+        if (mapTouches.length !== 1) return;
 
-        const t = e.touches[0];
+        const t = mapTouches[0];
         const pt = L.point(t.clientX, t.clientY);
 
         if (isDoubleTapDragging && doubleTapAnchorPt) {
@@ -686,8 +696,12 @@
           return;
         }
 
-        if (!touchMoved) {
-          const t = e.changedTouches[0];
+        const ch = e.changedTouches && e.changedTouches[0];
+        if (!ch) return;
+        if (WM.polygons && WM.polygons.isHudTouch && WM.polygons.isHudTouch(ch)) return;
+
+        if (!touchMoved && getMapTouches(e.touches).length === 0) {
+          const t = ch;
           const pt = L.point(t.clientX, t.clientY);
           const latlng = map.containerPointToLatLng(pt);
 
