@@ -57,6 +57,7 @@
           'btn-motion-toggle': vis.motion === true,
           'btn-manual-pdr': vis.manualpdr === true,
           'btn-download-area': vis.precache === true,
+          'btn-wakelock-toggle': vis.wakelock !== false,
           'btn-theme-toggle': vis.theme !== false,
           'btn-compass': vis.compassneedle !== false,
           'btn-search': vis.search !== false,
@@ -308,6 +309,7 @@
         <button id="btn-motion-toggle" class="floating-btn" title="Хвост и траектория движения">🐾</button>
         <button id="btn-manual-pdr" class="floating-btn" title="Поместить точку GPS сюда">👣</button>
         <button id="btn-download-area" class="floating-btn" title="Скачать область">📥</button>
+        <button id="btn-wakelock-toggle" class="floating-btn" title="Не гасить экран"><svg class="emoji-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="2.4" stroke="currentColor" stroke-width="1.8" fill="none"/><line x1="10.2" y1="19" x2="13.8" y2="19" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/><circle cx="12" cy="10.5" r="2.3" fill="currentColor"/><line x1="12" y1="6.7" x2="12" y2="5.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="12" y1="14.3" x2="12" y2="15.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="8.2" y1="10.5" x2="7" y2="10.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="15.8" y1="10.5" x2="17" y2="10.5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="14.7" y1="7.8" x2="15.5" y2="7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="14.7" y1="13.2" x2="15.5" y2="14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="9.3" y1="13.2" x2="8.5" y2="14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><line x1="9.3" y1="7.8" x2="8.5" y2="7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
         <button id="btn-theme-toggle" class="floating-btn" title="Сменить тему">🌙</button>
       </div>
     </div>
@@ -677,6 +679,7 @@
       <img id="lb-img" alt="" draggable="false">
     </div>
     
+    <button id="lb-download" class="lb-btn lb-download" title="Скачать фото" aria-label="Скачать фото"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg></button>
     <button id="lb-close" class="lb-btn lb-close" title="Закрыть">✕</button>
     
     <!-- Стрелки перелистывания для ПК / больших экранов -->
@@ -2882,7 +2885,7 @@
                     <span class="toggle-switch"></span>
                   </label>
                   <label class="toggle-item">
-                    <span>🖼️ Экспорт карты (картинка, DEM, изолинии)</span>
+                    <span>📦 Экспорт и конвертирование (карты, DEM, конвертер)</span>
                     <input type="checkbox" id="toggle-qm-item-exportarea" checked>
                     <span class="toggle-switch"></span>
                   </label>
@@ -3083,6 +3086,11 @@
                 <span class="chevron">▼</span>
               </summary>
               <div class="spoiler-body toggles-list">
+                <div id="ui-right-dock-presets-wrap" class="ui-dock-presets-box">
+                  <div class="ui-dock-presets-head">⚡ Пресеты кнопок справа внизу:</div>
+                  <div id="ui-right-dock-presets" class="ui-dock-presets-grid"></div>
+                </div>
+                <hr class="style-divider" style="margin: 4px 0;">
                 <div style="font-size: 12px; font-weight: 700; color: var(--text-muted);">🔘 Круглые кнопки карты:</div>
                 <label class="toggle-item">
                   <span>✨ Кнопка «Азимуты Солнца и Луны»</span>
@@ -3145,6 +3153,11 @@
                 <label class="toggle-item">
                   <span>📥 Кнопка «Скачать область»</span>
                   <input type="checkbox" id="toggle-ui-precache">
+                  <span class="toggle-switch"></span>
+                </label>
+                <label class="toggle-item">
+                  <span>🔆 Кнопка «Не гасить экран»</span>
+                  <input type="checkbox" id="toggle-ui-wakelock" checked>
                   <span class="toggle-switch"></span>
                 </label>
                 <label class="toggle-item">
@@ -3283,6 +3296,60 @@
             <span class="chevron">▼</span>
           </summary>
           <div class="spoiler-body">
+
+            <!-- Аккаунт Wikimapia и параметры записи -->
+            <details class="spoiler sub-spoiler" id="spoiler-wm-account">
+              <summary class="spoiler-title sub-spoiler-title">
+                <span>👤 Аккаунт Wikimapia (публикация объектов, фото и отзывов)</span>
+                <span class="chevron">▼</span>
+              </summary>
+              <div class="spoiler-body">
+                <div id="wm-account-status" class="hint-text" style="margin: 0 0 8px; font-weight: 700;">
+                  ⚪ Вы не авторизованы в аккаунте Wikimapia
+                </div>
+
+                <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
+                  <button type="button" id="btn-wm-account-login" class="btn btn-primary" style="flex: 1; font-size: 12px; padding: 7px 10px;">🔐 Войти в Wikimapia</button>
+                  <button type="button" id="btn-wm-account-logout" class="btn btn-danger-outline" style="font-size: 12px; padding: 7px 10px;" hidden>Выйти</button>
+                  <button type="button" id="btn-wm-account-logs" class="btn btn-secondary" style="font-size: 12px; padding: 7px 10px;" title="Журнал HTTP-запросов и сырых ответов">📋 Журнал</button>
+                </div>
+
+                <details class="spoiler sub-spoiler" style="margin-top: 4px;">
+                  <summary class="spoiler-title sub-spoiler-title">
+                    <span>⚙️ Параметры API-клиента (ключи, таймауты, URL)</span>
+                    <span class="chevron">▼</span>
+                  </summary>
+                  <div class="spoiler-body">
+                    <div class="form-group" style="margin-bottom: 8px;">
+                      <label for="wm-write-cfg-apikey">API-ключ для записи (пусто = активный из пула):</label>
+                      <input type="text" id="wm-write-cfg-apikey" class="styled-input" placeholder="По умолчанию используется активный ключ" autocomplete="off">
+                    </div>
+                    <div class="form-group" style="margin-bottom: 8px;">
+                      <label for="wm-write-cfg-apiurl">URL API (логин / запись):</label>
+                      <input type="text" id="wm-write-cfg-apiurl" class="styled-input" placeholder="https://api.wikimapia.org/">
+                    </div>
+                    <div class="form-group" style="margin-bottom: 8px;">
+                      <label for="wm-write-cfg-photosurl">URL загрузчика фото:</label>
+                      <input type="text" id="wm-write-cfg-photosurl" class="styled-input" placeholder="https://photos.wikimapia.org/ajax/photoUploader/">
+                    </div>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px;">
+                      <div class="form-group" style="margin: 0;">
+                        <label for="wm-write-cfg-timeout">Таймаут (мс):</label>
+                        <input type="number" id="wm-write-cfg-timeout" class="styled-input" min="3000" max="60000" step="1000" value="18000">
+                      </div>
+                      <div class="form-group" style="margin: 0;">
+                        <label for="wm-write-cfg-lang">Язык по умолч.:</label>
+                        <input type="text" id="wm-write-cfg-lang" class="styled-input" maxlength="5" value="ru">
+                      </div>
+                    </div>
+                    <div style="display: flex; gap: 8px;">
+                      <button type="button" id="btn-wm-write-cfg-save" class="btn btn-primary" style="flex: 1; font-size: 11.5px; padding: 6px 10px;">💾 Сохранить</button>
+                      <button type="button" id="btn-wm-write-cfg-reset" class="btn btn-secondary" style="font-size: 11.5px; padding: 6px 10px;">↺ Сброс</button>
+                    </div>
+                  </div>
+                </details>
+              </div>
+            </details>
 
             <!-- API ключи Wikimapia -->
             <details class="spoiler sub-spoiler" id="spoiler-keys">
@@ -3449,7 +3516,7 @@
             <div style="font-size: 13px; font-weight: 700; margin-bottom: 8px;">🧹 Очистка данных и сброс</div>
             <div style="display: flex; flex-direction: column; gap: 8px;">
               <button id="btn-open-offline-area" type="button" class="btn btn-primary" style="width: 100%; text-align: center;">📥 Скачать область для офлайн-работы</button>
-              <button id="btn-open-export-area" type="button" class="btn btn-secondary" style="width: 100%; text-align: center;">🖼️ Экспорт фрагмента карты (PNG / DEM / SVG)</button>
+              <button id="btn-open-export-area" type="button" class="btn btn-secondary" style="width: 100%; text-align: center;">📦 Экспорт и конвертирование (Карты / DEM / Конвертер)</button>
               <button id="btn-clear-tiles" type="button" class="btn btn-secondary" style="width: 100%; text-align: center;">🗑️ Память и гибкая очистка кэша</button>
               <button id="btn-reset-slice3d" type="button" class="btn btn-secondary" style="width: 100%; text-align: center;">🧊 Сбросить 3D-срез (вернуть стартовое меню пресетов)</button>
               <button id="btn-reset-all-settings" type="button" class="btn btn-danger-outline" style="width: 100%; text-align: center;">↺ Сбросить все настройки приложения по умолчанию</button>
@@ -3559,7 +3626,7 @@
       </div>
       <div class="modal-actions" style="justify-content: space-between; align-items: center;">
         <span style="display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: var(--bg-secondary); border: 1px solid var(--border); color: var(--text-muted); font-size: 11.5px; font-weight: 600; white-space: nowrap;">
-          Версия 1.4.6
+          Версия 1.5.0
         </span>
         <div style="display: flex; gap: 8px;">
           <button id="modal-cancel" class="btn btn-secondary">Закрыть</button>
@@ -3570,7 +3637,88 @@
     </div>
   </div>
 
+  <div id="wm-global-drop-overlay" class="wm-global-drop-overlay" hidden aria-hidden="true">
+    <div class="wm-global-drop-card">
+      <div class="wm-global-drop-icon">🗺️</div>
+      <div class="wm-global-drop-title">Отпустите файл для добавления карты</div>
+      <div class="wm-global-drop-sub">
+        Поддерживаются <b>.pmtiles</b>, <b>.mbtiles</b>, <b>.sqlitedb</b>, <b>.kml</b>, <b>.kmz</b>, <b>.plt</b>, <b>.gpx</b>, <b>.geojson</b> и картинки (<b>.jpg</b>, <b>.png</b>, <b>.webp</b>)
+      </div>
+      <div class="wm-global-drop-hint">Формат определится автоматически и откроется нужная вкладка</div>
+    </div>
+  </div>
+
   <div id="toast" class="toast" hidden></div>
+
+  <!-- Модальное окно авторизации в Wikimapia -->
+  <div id="modal-wm-login" class="modal-overlay">
+    <div class="modal-box">
+      <div class="modal-header">
+        <h3>🔐 Вход в Wikimapia</h3>
+        <button type="button" class="modal-close-x" id="wm-login-x">✕</button>
+      </div>
+      <p class="modal-desc">
+        Авторизуйтесь, чтобы добавлять объекты, комментарии и фотографии прямо из приложения от своего имени.
+      </p>
+
+      <div id="wm-login-error" class="hint-text-warn" style="margin-bottom: 10px; color: var(--danger); background: var(--danger-bg);" hidden></div>
+
+      <div class="form-group">
+        <label for="wm-login-username">Логин на Wikimapia:</label>
+        <input type="text" id="wm-login-username" class="styled-input" placeholder="Введите имя пользователя" autocomplete="username">
+      </div>
+
+      <div class="form-group">
+        <label for="wm-login-password">Пароль:</label>
+        <div class="input-with-action">
+          <input type="password" id="wm-login-password" class="styled-input" placeholder="Введите пароль" autocomplete="current-password">
+          <button type="button" id="btn-wm-login-eye" class="input-action-btn" title="Показать/скрыть пароль">👁️</button>
+        </div>
+      </div>
+
+      <details class="spoiler sub-spoiler" style="margin-bottom: 10px;">
+        <summary class="spoiler-title sub-spoiler-title">
+          <span>🍪 Ввести куки uid / pwh вручную</span>
+          <span class="chevron">▼</span>
+        </summary>
+        <div class="spoiler-body">
+          <small class="hint-text" style="margin: 0 0 8px;">
+            Если браузер блокирует чтение <code>Set-Cookie</code> по CORS, вы можете указать сессионные куки <code>uid</code> и <code>pwh</code> напрямую.
+          </small>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px;">
+            <input type="text" id="wm-login-uid-manual" class="styled-input" placeholder="uid" autocomplete="off">
+            <input type="text" id="wm-login-pwh-manual" class="styled-input" placeholder="pwh" autocomplete="off">
+          </div>
+          <button type="button" id="wm-login-manual-save" class="btn btn-secondary" style="width: 100%; font-size: 11.5px; padding: 6px;">💾 Сохранить uid / pwh</button>
+        </div>
+      </details>
+
+      <div class="modal-actions" style="justify-content: space-between; align-items: center;">
+        <button type="button" id="wm-login-open-logs" class="btn-link" style="font-size: 11.5px;">📋 Журнал отладки</button>
+        <div style="display: flex; gap: 8px;">
+          <button type="button" id="wm-login-cancel" class="btn btn-secondary">Отмена</button>
+          <button type="button" id="wm-login-submit" class="btn btn-primary">🔐 Войти</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно журнала HTTP-запросов записи -->
+  <div id="modal-wm-write-log" class="modal-overlay">
+    <div class="modal-box modal-box-large">
+      <div class="modal-header">
+        <h3>📋 Журнал запросов Wikimapia</h3>
+        <button type="button" class="modal-close-x" id="wm-write-log-x">✕</button>
+      </div>
+      <div class="modal-content-scroll" style="max-height: 58vh;">
+        <pre id="wm-write-log-content" class="wm-write-log-pre"></pre>
+      </div>
+      <div class="modal-actions" style="justify-content: space-between;">
+        <button type="button" id="wm-write-log-clear" class="btn btn-secondary">🗑️ Очистить</button>
+        <button type="button" id="wm-write-log-close" class="btn btn-primary">Закрыть</button>
+      </div>
+    </div>
+  </div>
 
 
   <div id="modal-keys-guide" class="modal-overlay">
@@ -4374,6 +4522,7 @@
         <button id="ov-btn-scale-plus" class="ov-btn-small" title="Увеличить">🔍+</button>
         <button id="ov-btn-lock-aspect" class="ov-btn-small ov-btn-aspect active" title="Сохранять пропорции (нажмите для свободного изменения)">🔒</button>
         <button id="ov-btn-free-corners" class="ov-btn-small ov-btn-corners" title="Искажение за 4 угла (перспектива / наклон)">⬡</button>
+        <button id="ov-btn-puppet-warp" class="ov-btn-small ov-btn-puppet" title="Марионеточная деформация по булавкам и сетке">🪡</button>
       </div>
       <div class="ov-tool-row">
         <span class="ov-tool-label">Поворот:</span>
@@ -4399,20 +4548,20 @@
       <input type="file" id="ov-hud-kml-input" accept=".kml" style="display: none;">
       <button type="button" id="ov-btn-import-kml" class="ov-btn-small" title="Загрузить координаты и размеры из KML">📥 KML</button>
       <button type="button" id="ov-btn-export-kml" class="ov-btn-small" title="Выгрузить текущую привязку в файл KML">📤 KML</button>
+      <button type="button" id="ov-btn-export-area" class="ov-btn-small" title="Экспортировать наложенную карту (PNG / PMTiles / MBTiles / SQLiteDB)">📦 Экспорт</button>
     </div>
     <span>Центр: <b id="ov-hud-center-val">--</b></span>
   </div>
 </div>
 
-<!-- МОДАЛЬНОЕ ОКНО: ДОБАВЛЕНИЕ СЛОЯ КАРТЫ -->
+<!-- МОДАЛЬНОЕ ОКНО: МЕНЕДЖЕР КАРТ -->
 <div id="modal-add-overlay" class="modal-overlay">
   <div class="modal-box modal-box-large">
     <div class="modal-header">
-      <h3>➕ Добавить слой-карту</h3>
+      <h3>🗂️ Менеджер карт</h3>
       <button type="button" class="modal-close-x" id="ov-modal-x">✕</button>
     </div>
 
-    <!-- Логические вкладки импорта (сюда в будущем легко добавится 3-я вкладка) -->
     <div class="ov-import-tabs" id="ov-import-tabs" role="tablist">
       <button type="button" class="ov-import-tab active" data-ov-tab="image" role="tab" aria-selected="true">
         🖼️ Картинка
@@ -4420,17 +4569,23 @@
       <button type="button" class="ov-import-tab" data-ov-tab="kml-tiles" role="tab" aria-selected="false">
         🌐 KML-тайлы
       </button>
+      <button type="button" class="ov-import-tab" data-ov-tab="tile-url" role="tab" aria-selected="false">
+        🔗 По ссылке
+      </button>
       <button type="button" class="ov-import-tab" data-ov-tab="offline-archive" role="tab" aria-selected="false">
         📦 Офлайн-архив
       </button>
-      <button type="button" class="ov-import-tab" data-ov-tab="pmtiles-tools" role="tab" aria-selected="false">
-        🔄 Конвертер / URL
+      <button type="button" class="ov-import-tab" data-ov-tab="pmtiles-url" role="tab" aria-selected="false">
+        🌐 PMTiles (URL)
+      </button>
+      <button type="button" class="ov-import-tab" data-ov-tab="export-convert" role="tab" aria-selected="false">
+        🔄 Экспорт и конвертирование
       </button>
     </div>
 
     <div class="modal-content-scroll" style="max-height: 62vh; padding-right: 4px;">
       <!-- Общее название слоя -->
-      <div class="form-group">
+      <div class="form-group" id="ov-name-group">
         <label for="ov-input-name">Название слоя:</label>
         <input type="text" id="ov-input-name" class="styled-input" placeholder="Например: План 1910 года">
       </div>
@@ -4541,6 +4696,140 @@
 
         <div id="ov-kml-multi-status" class="ov-kml-multi-status" hidden></div>
       </div>
+
+      <!-- ВКЛАДКА: КАРТА ПО ССЫЛКЕ НА ТАЙЛ (URL) -->
+      <div id="ov-tab-pane-tile-url" class="ov-tab-pane" hidden>
+        <button type="button" id="ov-ctm-btn-open-manager" class="btn btn-secondary pmt-open-url-mgr-btn">
+          <span>📋 Список карт по ссылке</span>
+          <span id="ov-ctm-count" class="pmt-url-count-badge">0</span>
+        </button>
+
+        <div class="form-group" style="margin-bottom: 8px;">
+          <label for="ov-ctm-inp-raw" style="font-weight: 700;">1. Вставьте ссылку на любой 1 тайл (или шаблон):</label>
+          <div class="ctm-url-input-row">
+            <input type="text" id="ov-ctm-inp-raw" class="styled-input" placeholder="https://tile.example.com/14/9904/5120.png" autocomplete="off" spellcheck="false">
+            <button type="button" id="ov-ctm-btn-paste-url" class="btn btn-secondary" style="font-size: 11.5px; padding: 6px 9px;" title="Вставить из буфера">📋</button>
+            <button type="button" id="ov-ctm-btn-clear-raw" class="btn btn-secondary" style="font-size: 11.5px; padding: 6px 9px;" title="Очистить">✕</button>
+          </div>
+          <small class="hint-text">Приложение само определит координаты Z/X/Y, Quadkey, субдомены и тип проекции.</small>
+        </div>
+
+        <div id="ov-ctm-parse-error" class="hint-text-warn" style="margin-bottom: 8px;" hidden></div>
+
+        <div id="ov-ctm-hypotheses-wrap" style="margin-bottom: 10px;" hidden>
+          <div style="font-size: 12px; font-weight: 700; color: var(--text-muted); margin-bottom: 4px;">
+            💡 Варианты распознавания (выберите подходящий по превью ниже):
+          </div>
+          <div id="ov-ctm-hypotheses-list" class="ctm-hypotheses-list"></div>
+        </div>
+
+        <div class="ctm-preview-box">
+          <div class="ctm-preview-head">
+            <span class="ctm-preview-title">🧩 Живое превью (3×3 тайла)</span>
+            <div class="ctm-preview-src-btns">
+              <button type="button" id="ov-ctm-btn-prev-sample" class="ctm-mini-btn">🎯 Из ссылки</button>
+              <button type="button" id="ov-ctm-btn-prev-center" class="ctm-mini-btn active">🗺️ Центр карты</button>
+              <button type="button" id="ov-ctm-btn-prev-reload" class="ctm-mini-btn" title="Перезагрузить превью">🔄</button>
+            </div>
+          </div>
+          <div class="ctm-mosaic-wrap">
+            <div id="ov-ctm-preview-grid" class="ctm-mosaic-grid"></div>
+          </div>
+          <div id="ov-ctm-preview-status" class="ctm-preview-status">Введите ссылку или шаблон URL для предпросмотра.</div>
+          <div id="ov-ctm-subdomains-warn" class="ctm-sub-warn" hidden>
+            <span>⚠️ Часть субдоменов не отвечает. Попробовать без <code>{s}</code>?</span>
+            <button type="button" id="ov-ctm-btn-drop-subdomains" class="btn btn-secondary" style="font-size: 10.5px; padding: 3px 8px;">Убрать {s}</button>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-top: 10px; margin-bottom: 8px;">
+          <label for="ov-ctm-inp-template">Шаблон URL (можно подправить вручную):</label>
+          <input type="text" id="ov-ctm-inp-template" class="styled-input" style="font-family: ui-monospace, monospace; font-size: 12px;" placeholder="https://{s}.tile.example.com/{z}/{x}/{y}.png" spellcheck="false">
+          <div class="ctm-token-chips" id="ov-ctm-token-chips">
+            <button type="button" class="ctm-token-chip" data-tok="{z}">{z}</button>
+            <button type="button" class="ctm-token-chip" data-tok="{x}">{x}</button>
+            <button type="button" class="ctm-token-chip" data-tok="{y}">{y}</button>
+            <button type="button" class="ctm-token-chip" data-tok="{-y}">{-y} (TMS)</button>
+            <button type="button" class="ctm-token-chip" data-tok="{s}">{s}</button>
+            <button type="button" class="ctm-token-chip" data-tok="{q}">{q}</button>
+          </div>
+        </div>
+
+        <div class="ctm-grid-2" style="margin-bottom: 8px;">
+          <div class="form-group" style="margin: 0;">
+            <label for="ov-ctm-sel-projection">Проекция / Ось Y:</label>
+            <select id="ov-ctm-sel-projection" class="styled-select">
+              <option value="xyz">Обычная (XYZ / EPSG:3857)</option>
+              <option value="tms">TMS (перевёрнутый Y {-y})</option>
+              <option value="yandex">Яндекс (EPSG:3395)</option>
+              <option value="quadkey">Bing Quadkey ({q})</option>
+            </select>
+          </div>
+          <div class="form-group" style="margin: 0;">
+            <label for="ov-ctm-inp-subdomains">Субдомены ({s}):</label>
+            <input type="text" id="ov-ctm-inp-subdomains" class="styled-input" placeholder="a,b,c или 0,1,2,3" spellcheck="false">
+          </div>
+        </div>
+
+        <div class="ctm-grid-2" style="margin-bottom: 8px; align-items: end;">
+          <div class="form-group" style="margin: 0;">
+            <label for="ov-ctm-sel-kind">Куда добавить:</label>
+            <select id="ov-ctm-sel-kind" class="styled-select">
+              <option value="base">🗺️ Базовая карта (подложка)</option>
+              <option value="overlay">🧩 Слой поверх карты (наложение)</option>
+            </select>
+          </div>
+          <div id="ov-ctm-opacity-wrap" class="style-row" style="margin: 0;" hidden>
+            <label for="ov-ctm-inp-opacity" style="font-size: 11.5px; margin-bottom: 2px;">Прозрачность: <b id="ov-ctm-inp-opacity-val">85%</b></label>
+            <input type="range" id="ov-ctm-inp-opacity" min="10" max="100" step="5" value="85" class="styled-range">
+          </div>
+        </div>
+
+        <details class="spoiler sub-spoiler" style="margin-top: 6px;">
+          <summary class="spoiler-title sub-spoiler-title">
+            <span>⚙️ Дополнительно (зумы, размер тайла, подпись)</span>
+            <span class="chevron">▼</span>
+          </summary>
+          <div class="spoiler-body">
+            <div class="ctm-grid-3" style="margin-bottom: 8px;">
+              <div class="form-group" style="margin: 0;">
+                <label for="ov-ctm-inp-min-zoom">Мин. зум:</label>
+                <input type="number" id="ov-ctm-inp-min-zoom" class="styled-input" min="0" max="18" value="0">
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label for="ov-ctm-inp-max-native-zoom">Родной макс.:</label>
+                <input type="number" id="ov-ctm-inp-max-native-zoom" class="styled-input" min="1" max="22" value="18">
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label for="ov-ctm-inp-max-zoom">Зум карты:</label>
+                <input type="number" id="ov-ctm-inp-max-zoom" class="styled-input" min="10" max="22" value="20">
+              </div>
+            </div>
+
+            <div class="ctm-grid-2">
+              <div class="form-group" style="margin: 0;">
+                <label for="ov-ctm-sel-tilesize">Размер тайла:</label>
+                <select id="ov-ctm-sel-tilesize" class="styled-select">
+                  <option value="256">256×256 px (стандарт)</option>
+                  <option value="512_retina">512×512 px (@2x Retina)</option>
+                  <option value="512_mapbox">512×512 px (Mapbox, offset -1)</option>
+                </select>
+              </div>
+              <div class="form-group" style="margin: 0;">
+                <label for="ov-ctm-inp-attr">Авторство (опционально):</label>
+                <input type="text" id="ov-ctm-inp-attr" class="styled-input" placeholder="© Название">
+              </div>
+            </div>
+          </div>
+        </details>
+
+        <label class="toggle-item" style="margin-top: 8px;">
+          <span style="font-weight: 600;">Сразу включить карту после сохранения</span>
+          <input type="checkbox" id="ov-ctm-chk-activate" checked>
+          <span class="toggle-switch"></span>
+        </label>
+      </div>
+
       <!-- ВКЛАДКА 3: ОФЛАЙН-АРХИВЫ (.pmtiles / .mbtiles / .sqlitedb) -->
       <div id="ov-tab-pane-offline-archive" class="ov-tab-pane" hidden>
         <div id="ov-offline-env-banner" class="guide-tip-box" style="margin-top: 0; margin-bottom: 10px;"></div>
@@ -4616,162 +4905,14 @@
           <div id="ov-offline-progress-status" class="progress-status">Обработка файла…</div>
         </div>
       </div>
-      <!-- ВКЛАДКА 4: КОНВЕРТЕР В PMTILES И ПОДКЛЮЧЕНИЕ ПО ССЫЛКЕ -->
-      <div id="ov-tab-pane-pmtiles-tools" class="ov-tab-pane" hidden>
-        <div class="pmt-mode-tabs" id="pmt-mode-tabs">
-          <button type="button" class="pmt-mode-btn active" data-pmt-mode="convert">🔄 Конвертировать в PMTiles</button>
-          <button type="button" class="pmt-mode-btn" data-pmt-mode="url">🔗 PMTiles по ссылке (URL)</button>
-        </div>
-
+      <!-- ВКЛАДКА 5: ПОДКЛЮЧЕНИЕ PMTILES ПО ССЫЛКЕ (URL) -->
+      <div id="ov-tab-pane-pmtiles-url" class="ov-tab-pane" hidden>
         <button type="button" id="pmt-btn-open-url-manager" class="btn btn-secondary pmt-open-url-mgr-btn">
           <span>📋 Менеджер сохранённых URL PMTiles</span>
           <span id="pmt-url-history-count" class="pmt-url-count-badge">0</span>
         </button>
 
-        <!-- РЕЖИМ А: КОНВЕРТЕР В PMTILES -->
-        <div id="pmt-pane-convert">
-          <div class="form-group" style="margin-bottom: 8px;">
-            <label for="pmt-conv-source" style="font-weight: 700;">Источник для конвертации:</label>
-            <select id="pmt-conv-source" class="styled-select">
-              <option value="sqlite">📦 Файл .mbtiles / .sqlitedb</option>
-              <option value="overlay_image">🗺️ Картинка с карты (с привязкой)</option>
-              <option value="kml">🌐 Многотайловый .kml</option>
-            </select>
-          </div>
-
-          <!-- Источник 1: .mbtiles / .sqlitedb -->
-          <div id="pmt-src-pane-sqlite" class="pmt-src-card">
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-              <span style="font-size:12px; font-weight:600;">Файл .mbtiles или .sqlitedb:</span>
-              <button type="button" id="pmt-sqlite-clear" class="btn-link" style="font-size:11px;" hidden>✕ Очистить</button>
-            </div>
-            <input type="file" id="pmt-sqlite-file" accept=".mbtiles,.sqlitedb,.sqlite,.db" style="display:none;">
-            <button type="button" id="pmt-btn-pick-sqlite" class="btn btn-secondary" style="width:100%; padding:8px 10px; font-weight:600;">
-              📂 Выбрать .mbtiles / .sqlitedb
-            </button>
-            <div id="pmt-sqlite-info" class="ov-file-meta-badge" style="margin-top:8px;" hidden></div>
-            <div id="pmt-sqlite-scheme-wrap" class="form-group" style="margin-top:8px; margin-bottom:0;" hidden>
-              <label for="pmt-sqlite-zoom-scheme">Схема зумов (.sqlitedb):</label>
-              <select id="pmt-sqlite-zoom-scheme" class="styled-select">
-                <option value="auto" selected>⚡ Автоопределение (RMaps / XYZ)</option>
-                <option value="rmaps">RMaps / OsmAnd / SAS.Planet (17 − z)</option>
-                <option value="xyz">Стандартная (XYZ)</option>
-              </select>
-            </div>
-          </div>
-
-          <!-- Источник 2: Размещённая на карте картинка -->
-          <div id="pmt-src-pane-overlay-image" class="pmt-src-card" hidden>
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
-              <label for="pmt-overlay-select" style="margin:0; font-weight:600;">Размещённая картинка на карте:</label>
-              <button type="button" id="pmt-overlay-refresh" class="btn-link" style="font-size:11px;">🔄 Обновить список</button>
-            </div>
-            <select id="pmt-overlay-select" class="styled-select"></select>
-            <div id="pmt-overlay-info" class="ov-file-meta-badge" style="margin-top:8px;" hidden></div>
-          </div>
-
-          <!-- Источник 3: Многотайловый KML -->
-          <div id="pmt-src-pane-kml" class="pmt-src-card" hidden>
-            <div class="form-group" style="margin-bottom:8px;">
-              <label for="pmt-kml-existing-select" style="font-weight:600;">KML-слой на карте (или выберите файл ниже):</label>
-              <select id="pmt-kml-existing-select" class="styled-select"></select>
-            </div>
-            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:5px;">
-              <span style="font-size:11.5px; color:var(--text-muted);">Или выберите локальный файл .kml:</span>
-              <button type="button" id="pmt-kml-file-clear" class="btn-link" style="font-size:11px;" hidden>✕ Очистить</button>
-            </div>
-            <input type="file" id="pmt-kml-file-input" accept=".kml" style="display:none;">
-            <button type="button" id="pmt-btn-pick-kml" class="btn btn-secondary" style="width:100%; padding:7px 10px; font-size:12px;">
-              📄 Выбрать файл .kml
-            </button>
-            <div id="pmt-kml-info" class="ov-file-meta-badge" style="margin-top:8px;" hidden></div>
-            <label class="toggle-item" style="margin-top:8px;">
-              <div>
-                <span style="font-size:12px; font-weight:600; display:block;">CORS-прокси при блокировке тайлов</span>
-                <small class="hint-text">Резервная загрузка фрагментов, если сервер KML запрещает прямой экспорт</small>
-              </div>
-              <input type="checkbox" id="pmt-kml-use-proxy" checked>
-              <span class="toggle-switch"></span>
-            </label>
-          </div>
-
-          <!-- Параметры генерации тайлов (для картинки с карты и KML) -->
-          <div id="pmt-render-opts-wrap" class="pmt-src-card" style="margin-top:8px;" hidden>
-            <div class="ctm-grid-3" style="margin-bottom:6px;">
-              <div class="form-group" style="margin:0;">
-                <label for="pmt-min-zoom">Мин. зум:</label>
-                <input type="number" id="pmt-min-zoom" class="styled-input" min="1" max="19" value="11">
-              </div>
-              <div class="form-group" style="margin:0;">
-                <label for="pmt-max-zoom">Макс. зум:</label>
-                <input type="number" id="pmt-max-zoom" class="styled-input" min="1" max="19" value="15">
-              </div>
-              <div class="form-group" style="margin:0;">
-                <label for="pmt-tile-format">Формат:</label>
-                <select id="pmt-tile-format" class="styled-select">
-                  <option value="image/webp" selected>WebP</option>
-                  <option value="image/png">PNG</option>
-                  <option value="image/jpeg">JPEG</option>
-                </select>
-              </div>
-            </div>
-            <div id="pmt-tile-estimate" class="hint-text" style="margin:0; font-weight:600;"></div>
-          </div>
-
-          <!-- Действия с готовым PMTiles -->
-          <div class="pmt-src-card" style="margin-top:8px;">
-            <label class="toggle-item" style="margin-bottom:6px;">
-              <span style="font-size:12.5px; font-weight:600;">💾 Скачать готовый файл .pmtiles</span>
-              <input type="checkbox" id="pmt-out-download" checked>
-              <span class="toggle-switch"></span>
-            </label>
-            <label class="toggle-item" style="margin-bottom:4px;">
-              <span style="font-size:12.5px; font-weight:600;">🗺️ Сразу подключить на карту</span>
-              <input type="checkbox" id="pmt-out-add-map" checked>
-              <span class="toggle-switch"></span>
-            </label>
-
-            <div id="pmt-conv-map-opts" style="margin-top:8px; padding-top:8px; border-top:1px dashed var(--border);">
-              <div class="ctm-grid-2" style="margin-bottom:6px;">
-                <div class="form-group" style="margin:0;">
-                  <label for="pmt-conv-kind">Режим на карте:</label>
-                  <select id="pmt-conv-kind" class="styled-select">
-                    <option value="overlay" selected>🧩 Слой поверх</option>
-                    <option value="base">🗺️ Подложка</option>
-                  </select>
-                </div>
-                <div class="form-group" style="margin:0;" id="pmt-conv-blend-wrap">
-                  <label for="pmt-conv-blend">Смешивание:</label>
-                  <select id="pmt-conv-blend" class="styled-select">
-                    <option value="normal" selected>Normal</option>
-                    <option value="multiply">Multiply</option>
-                    <option value="screen">Screen</option>
-                    <option value="overlay">Overlay</option>
-                  </select>
-                </div>
-              </div>
-              <div class="style-row" id="pmt-conv-opacity-wrap" style="margin:0;">
-                <label for="pmt-conv-opacity">Прозрачность: <b id="pmt-conv-opacity-val">85%</b></label>
-                <input type="range" id="pmt-conv-opacity" min="10" max="100" step="5" value="85" class="styled-range">
-              </div>
-            </div>
-          </div>
-
-          <div id="pmt-conv-warn" class="hint-text-warn" style="margin-top:8px; line-height:1.4;" hidden></div>
-
-          <div class="progress-wrap" id="pmt-conv-progress-wrap" style="margin-top:8px;" hidden>
-            <div class="progress-track">
-              <div id="pmt-conv-progress-bar" class="progress-fill"></div>
-            </div>
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-              <div id="pmt-conv-progress-status" class="progress-status" style="margin:0;">Подготовка…</div>
-              <button type="button" id="pmt-conv-cancel-btn" class="btn btn-secondary" style="font-size:11px; padding:3px 8px;">⏹ Отмена</button>
-            </div>
-          </div>
-        </div>
-
-        <!-- РЕЖИМ Б: ПОДКЛЮЧЕНИЕ PMTILES ПО ССЫЛКЕ (URL) -->
-        <div id="pmt-pane-url" hidden>
+        <div id="pmt-pane-url">
           <div class="guide-tip-box" style="margin-top:0; margin-bottom:10px;">
             <div class="guide-tip-title">🌐 Потоковое чтение PMTiles по HTTP</div>
             <p style="margin:0; font-size:11.5px; line-height:1.4;">
@@ -4821,12 +4962,20 @@
           </div>
         </div>
       </div>
+
+      <!-- ВКЛАДКА 6: ПЕРЕХОД В ЕДИНУЮ ПАНЕЛЬ ЭКСПОРТА И КОНВЕРТИРОВАНИЯ -->
+      <div id="ov-tab-pane-export-convert" class="ov-tab-pane ov-export-redirect-pane" hidden>
+        <button type="button" id="ov-btn-goto-export-convert" class="btn btn-primary ov-export-redirect-btn">
+          📦 Открыть «Экспорт и конвертирование» →
+        </button>
+      </div>
     </div>
 
 
 
-    <div class="modal-actions">
+    <div class="modal-actions" style="flex-wrap: wrap; gap: 8px;">
       <button type="button" id="ov-btn-cancel" class="btn btn-secondary">Отмена</button>
+      <button type="button" id="ov-btn-puppet-add" class="btn btn-secondary" title="Открыть марионеточную деформацию поверх карты">🪡 Деформировать</button>
       <button type="button" id="ov-btn-submit" class="btn btn-primary">Поместить на карту</button>
     </div>
   </div>
@@ -8246,18 +8395,30 @@
                 </select>
               </div>
 
-              <div class="dem-hud-grid-2">
-                <div class="dem-hud-row" style="margin: 0;">
-                  <label for="viewshed-eye-height-slider"><span>Высота глаз:</span><b id="viewshed-eye-height-val" style="color: var(--accent);">1.8 м</b></label>
-                  <input type="range" id="viewshed-eye-height-slider" min="0.5" max="30.0" step="0.5" value="1.8" class="styled-range">
+              <div class="dem-hud-row" style="margin-bottom: 6px;">
+                <div style="display:flex; justify-content:space-between; align-items:center;">
+                  <label for="viewshed-eye-height-slider" style="margin:0;"><span>Высота глаз:</span></label>
+                  <b id="viewshed-eye-height-val" style="color: var(--accent);">1.8 м</b>
                 </div>
-                <div class="dem-hud-row" style="margin: 0;">
-                  <label for="viewshed-radius-slider">
-                    <span>Радиус обзора:</span>
-                    <b id="viewshed-radius-val" style="color: var(--accent);">15 км</b>
-                  </label>
-                  <input type="range" id="viewshed-radius-slider" min="5" max="150" step="5" value="15" class="styled-range">
+                <input type="range" id="viewshed-eye-height-slider" min="0.5" max="70.0" step="0.1" value="1.8" class="styled-range">
+                <div class="viewshed-chips-row" style="margin-top: 4px;">
+                  <button type="button" class="vs-eye-chip" data-eh="1.5">1.5м</button>
+                  <button type="button" class="vs-eye-chip active" data-eh="1.8">1.8м</button>
+                  <button type="button" class="vs-eye-chip" data-eh="3">3м</button>
+                  <button type="button" class="vs-eye-chip" data-eh="5">5м</button>
+                  <button type="button" class="vs-eye-chip" data-eh="10">10м</button>
+                  <button type="button" class="vs-eye-chip" data-eh="29">29м</button>
+                  <button type="button" class="vs-eye-chip" data-eh="50">50м</button>
+                  <button type="button" class="vs-eye-chip" data-eh="70">70м</button>
                 </div>
+              </div>
+
+              <div class="dem-hud-row" style="margin-bottom: 6px;">
+                <label for="viewshed-radius-slider">
+                  <span>Радиус обзора:</span>
+                  <b id="viewshed-radius-val" style="color: var(--accent);">15 км</b>
+                </label>
+                <input type="range" id="viewshed-radius-slider" min="5" max="150" step="5" value="15" class="styled-range">
               </div>
 
               <div class="dem-hud-row" style="margin-top: 6px;">
@@ -11162,12 +11323,15 @@
 
 
   <script src="js/api.js"></script>
+  <script src="js/wmWrite.js"></script>
+  <script src="js/photoEditor.js"></script>
   <script src="js/loader.js"></script>
   <script src="js/view.js"></script>
   <script src="js/picker.js"></script>
   <script src="js/ui.js"></script>
   <script src="js/markers.js"></script> 
   <script src="js/imageOverlay.js"></script>
+  <script src="js/puppetWarp.js"></script>
   <script src="js/offlineArchives.js"></script>
   <script src="js/vectorOverlays.js"></script>
   <script src="js/pmtilesConverter.js"></script>
@@ -11225,6 +11389,7 @@
   <script src="js/customTileMaps.js"></script>
   <script src="js/appProfiles.js"></script>
   <script src="js/plugins.js"></script>
+  <script src="js/perfLogger.js"></script>
   <script src="js/main.js"></script>
 
 
