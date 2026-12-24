@@ -69,6 +69,7 @@
     directFailedAt: 0,
     directLastError: ''
   };
+  const directRejectedActions = {};
   const debugLogs = [];
 
   const $ = id => document.getElementById(id);
@@ -114,6 +115,9 @@
       directFailedAt: 0,
       directLastError: ''
     };
+    for (const k of Object.keys(directRejectedActions)) {
+      delete directRejectedActions[k];
+    }
     saveProxyHealth();
   }
 
@@ -409,11 +413,22 @@
 
     if (isTimeout) {
       if (/Создание|Редактирование/i.test(action)) {
-        return 'Превышен таймаут ожидания ответа от сервера Wikimapia. Сервер мог успеть обработать запрос и создать/изменить объект — проверьте карту на Wikimapia перед повторной отправкой.';
+        return 'Превышен таймаут ожидания ответа. Сервер Wikimapia мог уже принять запрос и создать/изменить объект — проверьте карту или профиль перед повторной отправкой.';
       }
       return viaProxy
         ? `Прокси (${proxyId || 'proxy'}) или сервер Wikimapia не успел ответить за отведённое время.`
         : 'Сервер Wikimapia не успел ответить за отведённое время.';
+    }
+
+    if (status === 504 || /JobExecutionTimeoutExceeded|execution timeout exceeded/i.test(raw)) {
+      if (/Создание|Редактирование/i.test(action)) {
+        return viaProxy
+          ? `Прокси (${proxyId || 'proxy'}) прервал ожидание ответа на ~15 с (HTTP 504), но сервер Wikimapia мог успеть обработать запрос. Проверьте карту или профиль перед повтором.`
+          : 'Сервер не успел ответить вовремя (HTTP 504).';
+      }
+      return viaProxy
+        ? `Прокси (${proxyId || 'proxy'}) прервал ожидание ответа (HTTP 504)`
+        : 'Сервер вернул HTTP 504';
     }
 
     if (error) {
@@ -489,8 +504,8 @@
       btn.classList.toggle('has-problems', pCount > 0);
       const isCompact = btn.dataset.compact === '1';
       if (pCount > 0) {
-        btn.textContent = isCompact ? `📋 ⚠️${pCount}` : `📋 Логи (⚠️ ${pCount})`;
-        btn.title = `Обнаружено проблем: ${pCount}. Нажмите для просмотра логов`;
+        btn.textContent = isCompact ? `📋 ${pCount}` : `📋 Логи (${pCount})`;
+        btn.title = `Журнал запросов (отметок: ${pCount}). Нажмите для просмотра`;
       } else {
         btn.textContent = isCompact ? '📋' : '📋 Логи';
         btn.title = 'Журнал запросов Wikimapia и диагностика';
@@ -980,8 +995,14 @@
     const minReqTimeout = Number(reqOpts.minTimeoutMs) || 0;
     const baseTimeout = Math.max(2000, minReqTimeout, Number(reqOpts.timeoutMs || config.timeoutMs) || DEFAULT_CONFIG.timeoutMs);
     const allowProxyFallback = (mode === 'auto') && !reqOpts.noProxyFallback;
+    const actionKey = String(reqOpts.action || '').trim();
+    const isActionRejectedOnDirect = !!(
+      actionKey &&
+      directRejectedActions[actionKey] &&
+      (Date.now() - directRejectedActions[actionKey] < DIRECT_FAIL_COOLDOWN_MS)
+    );
 
-    const tryDirect = (mode === 'direct') || (mode === 'auto' && hasNative && !reqOpts.forceProxy && !isDirectInCooldown());
+    const tryDirect = (mode === 'direct') || (mode === 'auto' && hasNative && !reqOpts.forceProxy && !isDirectInCooldown() && !isActionRejectedOnDirect);
     let directFallbackRes = null;
     let directFallbackErr = null;
 
@@ -990,12 +1011,21 @@
         const res = await httpRequest({ ...reqOpts, timeoutMs: baseTimeout, viaProxy: false });
         if (!allowProxyFallback || !isDirectFallbackResponse(res, reqOpts)) {
           markDirectSuccess();
+          if (actionKey && directRejectedActions[actionKey]) {
+            delete directRejectedActions[actionKey];
+          }
           return res;
         }
         directFallbackRes = res;
         const json = safeParseJson(res.rawText);
-        const reason = (json && json.debug && json.debug.message) || `HTTP ${res.status}`;
-        markDirectFailed(reason);
+        const dbgCode = Number(json && json.debug && json.debug.code);
+        const dbgMsg = String((json && json.debug && json.debug.message) || '');
+        const isTokenApiReject = dbgCode === 2001 || dbgCode === 2901 || /token\s+missing|not\s+allowed/i.test(dbgMsg);
+        if (isTokenApiReject && actionKey) {
+          directRejectedActions[actionKey] = Date.now();
+        } else {
+          markDirectFailed(dbgMsg || `HTTP ${res.status}`);
+        }
       } catch (err) {
         if (!allowProxyFallback || (reqOpts.noRetryOnTimeout && err && err.isTimeout)) {
           throw err;
@@ -2072,14 +2102,18 @@
     return `${Date.now()}.${sum}`;
   }
 
-  async function verifyPlaceUpdateAfterTimeout({ isEdit, placeId, title, description, polygon, point, parentId, language }) {
+  async function verifyPlaceUpdateAfterTimeout({ isEdit, placeId, title, description, polygon, point, parentId, language, onVerifyProgress = null, immediateFirst = false }) {
     if (!WM.api) return null;
     const wait = (ms) => new Promise(r => setTimeout(r, ms));
     const normTitle = String(title || '').trim().toLowerCase();
 
     if (isEdit && placeId > 0 && typeof WM.api.place === 'function') {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        await wait(attempt === 0 ? 1500 : 2500);
+      const delays = immediateFirst ? [0, 2500, 3500] : [1800, 2800, 3800];
+      for (let attempt = 0; attempt < delays.length; attempt++) {
+        if (typeof onVerifyProgress === 'function') {
+          try { onVerifyProgress({ attempt: attempt + 1, total: delays.length }); } catch (e) {}
+        }
+        if (delays[attempt] > 0) await wait(delays[attempt]);
         try {
           const fresh = await WM.api.place(placeId, language || 'ru', true);
           if (fresh && fresh.id != null) {
@@ -2138,8 +2172,12 @@
       }
     }
 
-    for (let attempt = 0; attempt < 3; attempt++) {
-      await wait(attempt === 0 ? 1500 : 2500);
+    const delays = immediateFirst ? [0, 2800, 3800, 4800] : [1800, 2800, 3800, 4800];
+    for (let attempt = 0; attempt < delays.length; attempt++) {
+      if (typeof onVerifyProgress === 'function') {
+        try { onVerifyProgress({ attempt: attempt + 1, total: delays.length }); } catch (e) {}
+      }
+      if (delays[attempt] > 0) await wait(delays[attempt]);
       const candidates = [];
 
       if (parentId > 0 && typeof WM.api.place === 'function') {
@@ -2154,9 +2192,17 @@
         } catch (e) {}
       }
 
+      if (isFinite(refLat) && isFinite(refLon) && typeof WM.api.nearest === 'function') {
+        try {
+          const nearRes = await WM.api.nearest(refLat, refLon, 50);
+          const nearItems = (nearRes && (nearRes.places || nearRes.folder)) || (Array.isArray(nearRes) ? nearRes : []);
+          if (Array.isArray(nearItems)) candidates.push(...nearItems);
+        } catch (e) {}
+      }
+
       if (isFinite(refLat) && isFinite(refLon) && typeof WM.api.box === 'function') {
         try {
-          const eps = 0.004;
+          const eps = 0.0015;
           const boxRes = await WM.api.box({
             w: refLon - eps,
             s: refLat - eps,
@@ -2178,6 +2224,8 @@
       const matches = [];
       for (const item of candidates) {
         if (!item || item.id == null) continue;
+        const nid = Number(item.id);
+        if (existingIds.size > 0 && existingIds.has(nid)) continue;
         const itemTitle = String(item.title || item.name || '').trim().toLowerCase();
         if (normTitle && itemTitle !== normTitle) continue;
 
@@ -2191,12 +2239,7 @@
       }
 
       if (matches.length > 0) {
-        matches.sort((a, b) => {
-          const aNew = existingIds.has(Number(a.id)) ? 0 : 1;
-          const bNew = existingIds.has(Number(b.id)) ? 0 : 1;
-          if (aNew !== bNew) return bNew - aNew;
-          return Number(b.id) - Number(a.id);
-        });
+        matches.sort((a, b) => Number(b.id) - Number(a.id));
         const found = matches[0];
         const foundId = Number(found.id);
         if (foundId > 0) {
@@ -2442,7 +2485,8 @@
               polygon: placeData.polygon,
               point: placeData.point,
               parentId,
-              language
+              language,
+              onVerifyProgress: opts.onVerifyProgress
             }).catch(() => null);
             if (recovered) {
               if (recovered.id > 0 && WM.api && typeof WM.api.invalidatePlace === 'function') {
@@ -2452,8 +2496,8 @@
             }
             const timeoutErr = new Error(
               isEdit
-                ? 'Превышен таймаут ожидания ответа от Wikimapia. Проверьте изменения на карте перед повторной отправкой.'
-                : 'Превышен таймаут ожидания ответа от Wikimapia. Сервер мог успеть создать объект — обновите карту перед повторной попыткой.'
+                ? 'Сервер Wikimapia отвечает слишком долго. Изменения уже могли примениться на сервере — проверьте карту перед повторной отправкой.'
+                : 'Сервер Wikimapia не успел прислать ответ в отведённое время, но объект уже мог создаться и появиться в вашем профиле и на карте чуть позже. Не отправляйте форму повторно, чтобы не создать дубликат.'
             );
             timeoutErr.isTimeout = true;
             timeoutErr.isNetworkOrTimeout = true;
@@ -2710,7 +2754,7 @@
         }).join('');
         cardHtml = (
           `<div class="wm-write-problem-card">` +
-            `<div class="wm-write-problem-title"><span>⚠️ Обнаружено проблем: ${problems.length}</span></div>` +
+            `<div class="wm-write-problem-title"><span>ℹ️ События сети (${problems.length})</span></div>` +
             `<div class="wm-write-problem-list">${itemsHtml}</div>` +
           `</div>`
         );
@@ -3092,6 +3136,7 @@
     edit_comment,
     editComment: edit_comment,
     compressImageForWikimapia,
+    verifyPlaceUpdateAfterTimeout,
     runWorkflowExample,
 
     openLoginModal,
