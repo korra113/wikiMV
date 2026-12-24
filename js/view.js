@@ -359,7 +359,8 @@
     if (!o || !tag || !Array.isArray(o.tags)) return false;
     return o.tags.some(t => {
       if (tag.id && t.id && String(tag.id) === String(t.id)) return true;
-      if (tag.title && t.title && t.title.toLowerCase() === tag.title.toLowerCase()) return true;
+      const tTitle = t.title || t.name;
+      if (tag.title && tTitle && tTitle.toLowerCase() === tag.title.toLowerCase()) return true;
       return false;
     });
   }
@@ -607,7 +608,16 @@
 
       const maxRendered = zoom >= 19 ? 120 : (zoom >= 17 ? 250 : (C.MAX_RENDERED || 1200));
       if (vis.length > maxRendered) {
-        vis.sort((a, b) => (b.area || 0) - (a.area || 0));
+        if (activeTag) {
+          vis.sort((a, b) => {
+            const am = objectMatchesTag(a, activeTag) ? 1 : 0;
+            const bm = objectMatchesTag(b, activeTag) ? 1 : 0;
+            if (am !== bm) return bm - am;
+            return (b.area || 0) - (a.area || 0);
+          });
+        } else {
+          vis.sort((a, b) => (b.area || 0) - (a.area || 0));
+        }
         vis = vis.slice(0, maxRendered);
         if (activeTag) {
           tagMatchCount = 0;
@@ -663,8 +673,12 @@
             existing.poly.setLatLngs(o.pts);
           }
           if (existing.styleKey !== style._k) {
+            const prevStyleKey = existing.styleKey;
             existing.styleKey = style._k;
             existing.poly.setStyle(style);
+            if (style._k === 'tag' && prevStyleKey !== 'tag') {
+              existing.poly.bringToFront();
+            }
           }
         }
       }
