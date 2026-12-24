@@ -398,7 +398,7 @@
       }, false, signal);
     },
 
-    categoryBox(b, category, page = 1) {
+    categoryBox(b, category, page = 1, isHighPriority = false, signal = null) {
       return request({
         function: 'box',
         coordsby: 'bbox',
@@ -406,7 +406,7 @@
         category,
         count: 100,
         page
-      });
+      }, isHighPriority, signal);
     },
 
     async point(lat, lon) {
@@ -460,26 +460,74 @@
       return [];
     },
 
-    async search(q, lat, lon) {
+    async search(q, lat, lon, opts = {}) {
       const query = (q || '').trim();
       if (!query) return [];
 
-      const idMatch = query.match(/(?:#|\/|^)(\d{4,10})(?:\/|$|\b)/);
-      if (idMatch) {
+      const signal = opts && opts.signal ? opts.signal : null;
+      const limit = Math.max(5, Math.min(100, Number(opts && opts.limit) || 30));
+      const isGlobal = opts && opts.scope === 'global';
+
+      const urlIdMatch = query.match(/wikimapia\.org\/(\d{4,10})/i) || query.match(/[?&]id=(\d{4,10})/i);
+      const pureIdMatch = query.match(/^#?(\d{4,10})$/);
+      const matchedId = (urlIdMatch && urlIdMatch[1]) || (pureIdMatch && pureIdMatch[1]) || null;
+      if (matchedId) {
         try {
-          const p = await this.place(idMatch[1]);
+          const p = await this.place(matchedId);
           if (p && p.id) return [p];
-        } catch (e) {}
+        } catch (e) {
+          if (signal && signal.aborted) throw e;
+        }
       }
 
+      const normalizeItems = (items) => (items || []).map(it => {
+        if (!it || typeof it !== 'object') return it;
+        let title = (it.title || it.name || it.place_name || it.object_title || '').trim();
+        if (!title && (it.urlhtml || it.url)) {
+          const m = String(it.urlhtml || it.url).match(/\/\d+(?:\/[a-z]{2,3})?\/([^/?#]+)/i);
+          if (m && m[1]) {
+            try {
+              title = decodeURIComponent(m[1]).replace(/[-_]+/g, ' ').trim();
+            } catch (e) {}
+          }
+        }
+        return {
+          ...it,
+          title,
+          name: it.name || title
+        };
+      });
+
       const tryFunctions = ['place.search', 'search'];
+      let lastErr = null;
       for (const fn of tryFunctions) {
+        if (signal && signal.aborted) {
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          throw err;
+        }
         try {
-          const data = await request({ function: fn, q: query, lat, lon, count: 30 });
+          const payload = { function: fn, q: query, count: limit };
+          if (fn === 'place.search') {
+            payload.data_blocks = 'main,location';
+            if (!isGlobal && isFinite(lat) && isFinite(lon)) {
+              payload.lat = lat;
+              payload.lon = lon;
+            }
+          } else if (isFinite(lat) && isFinite(lon)) {
+            payload.lat = lat;
+            payload.lon = lon;
+          }
+          const data = await request(payload, true, signal);
           const items = data.places || data.folder || (Array.isArray(data) ? data : []);
-          if (items && items.length) return items;
-        } catch (e) {}
+          if (items && items.length) return normalizeItems(items);
+        } catch (e) {
+          if (signal && signal.aborted) throw e;
+          lastErr = e;
+          if (e.rateLimit) throw e;
+        }
       }
+      if (lastErr) throw lastErr;
       return [];
     },
 
