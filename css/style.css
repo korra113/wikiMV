@@ -181,9 +181,9 @@ body.no-basemap .leaflet-container {
   white-space: nowrap;
 }
 .limit-badge.danger {
-  background: var(--danger-bg);
-  color: var(--danger);
-  border-color: var(--danger);
+  background: var(--bg-glass-strong);
+  color: var(--text-main);
+  border-color: var(--border-strong);
 }
 .topbar,
 .capacitor-app .topbar,
@@ -4792,23 +4792,23 @@ body.sheet-open .map-ctx-menu {
 /* Кнопка "Получить ключ" под плашкой статуса */
 .topbar-action-btn {
   pointer-events: auto;
-  background: var(--accent);
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.4);
+  background: var(--bg-glass-strong);
+  color: var(--text-main);
+  border: 1px solid var(--border-strong);
   font-size: 11.5px;
-  font-weight: 700;
+  font-weight: 600;
   padding: 6px 14px;
   border-radius: 20px;
-  box-shadow: var(--shadow-float);
+  box-shadow: var(--shadow);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  transition: transform 0.15s ease, background 0.2s ease;
-  animation: pulseTopBtn 2.2s infinite ease-in-out;
+  transition: transform 0.15s ease, background 0.2s ease, border-color 0.2s ease;
 }
 .topbar-action-btn:hover {
-  background: var(--accent-hover);
+  background: var(--bg-secondary);
+  border-color: var(--accent);
 }
 .topbar-action-btn:active {
   transform: scale(0.95);
@@ -4825,16 +4825,16 @@ body.sheet-open .map-ctx-menu {
   text-underline-offset: 2px;
 }
 
-/* Предупреждающий режим для первого запуска (без ключа) */
+/* Спокойный режим уведомления о ключе */
 .topbar-action-btn.warning-banner {
-  background: #d97706;
-  border-color: #fbbf24;
-  color: #ffffff;
-  animation: pulseTopWarnBtn 2.2s infinite ease-in-out;
+  background: var(--bg-glass-strong);
+  border-color: var(--border-strong);
+  color: var(--text-main);
 }
 
 .topbar-action-btn.warning-banner:hover {
-  background: #b45309;
+  background: var(--bg-secondary);
+  border-color: var(--accent);
 }
 
 /* Карточка быстрого перехода по координатам в поиске */
@@ -21180,10 +21180,10 @@ body.sheet-open .square-btn-top {
 }
 
 .js-wm-log-btn.has-problems {
-  border-color: var(--danger) !important;
-  color: var(--danger) !important;
-  background: var(--danger-bg) !important;
-  font-weight: 700;
+  border-color: var(--border-strong);
+  color: var(--text-main);
+  background: var(--bg-secondary);
+  font-weight: 600;
 }
 
 .wm-write-problems-box {
@@ -21218,20 +21218,22 @@ body.sheet-open .square-btn-top {
   padding: 8px 10px;
   font-size: 12px;
   line-height: 1.4;
-  border: 1px solid var(--danger);
-  background: var(--danger-bg);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--text-muted);
+  background: var(--bg-secondary);
   color: var(--text-main);
   word-break: break-word;
 }
 
 .wm-write-problem-card.is-ok {
-  border-color: rgba(22, 163, 74, 0.45);
-  background: rgba(22, 163, 74, 0.1);
+  border-color: var(--border);
+  border-left: 3px solid #16a34a;
+  background: var(--bg-secondary);
 }
 
 .wm-write-problem-title {
   font-weight: 700;
-  color: var(--danger);
+  color: var(--text-main);
   margin-bottom: 4px;
   display: flex;
   align-items: center;
@@ -21241,7 +21243,7 @@ body.sheet-open .square-btn-top {
 }
 
 .wm-write-problem-card.is-ok .wm-write-problem-title {
-  color: #16a34a;
+  color: var(--text-main);
 }
 
 .wm-write-problem-list {
@@ -21252,7 +21254,7 @@ body.sheet-open .square-btn-top {
 
 .wm-write-problem-item {
   padding-top: 6px;
-  border-top: 1px dashed rgba(239, 68, 68, 0.35);
+  border-top: 1px dashed var(--border);
   font-size: 11.5px;
 }
 
@@ -21354,9 +21356,17 @@ body.sheet-open .square-btn-top {
 }
 
 .wm-upload-status.error {
-  background: var(--danger-bg);
-  color: var(--danger);
-  border-color: var(--danger);
+  background: var(--bg-secondary);
+  color: var(--text-main);
+  border-color: var(--border-strong);
+  border-left: 3px solid var(--text-muted);
+}
+
+.wm-upload-status.is-info {
+  background: var(--bg-secondary);
+  color: var(--text-main);
+  border-color: var(--border-strong);
+  border-left: 3px solid var(--accent);
 }
 
 .wm-upload-status.is-busy {
