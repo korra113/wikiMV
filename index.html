@@ -3318,7 +3318,7 @@
                 <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
                   <button type="button" id="btn-wm-account-login" class="btn btn-primary" style="flex: 1; font-size: 12px; padding: 7px 10px;">🔐 Войти в Wikimapia</button>
                   <button type="button" id="btn-wm-account-logout" class="btn btn-danger-outline" style="font-size: 12px; padding: 7px 10px;" hidden>Выйти</button>
-                  <button type="button" id="btn-wm-account-logs" class="btn btn-secondary" style="font-size: 12px; padding: 7px 10px;" title="Журнал HTTP-запросов и сырых ответов">📋 Журнал</button>
+                  <button type="button" id="btn-wm-account-logs" class="btn btn-secondary js-wm-log-btn" style="font-size: 12px; padding: 7px 10px;" title="Журнал HTTP-запросов и диагностика проблем">📋 Логи</button>
                 </div>
 
                 <details class="spoiler sub-spoiler" style="margin-top: 4px;">
@@ -3360,7 +3360,7 @@
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px;">
                       <div class="form-group" style="margin: 0;">
                         <label for="wm-write-cfg-timeout">Таймаут (мс):</label>
-                        <input type="number" id="wm-write-cfg-timeout" class="styled-input" min="3000" max="60000" step="1000" value="18000">
+                        <input type="number" id="wm-write-cfg-timeout" class="styled-input" min="3000" max="90000" step="1000" value="35000">
                       </div>
                       <div class="form-group" style="margin: 0;">
                         <label for="wm-write-cfg-lang">Язык по умолч.:</label>
@@ -3760,9 +3760,9 @@
         </div>
       </details>
 
-      <div class="modal-actions" style="justify-content: space-between; align-items: center;">
-        <button type="button" id="wm-login-open-logs" class="btn-link" style="font-size: 11.5px;">📋 Журнал отладки</button>
-        <div style="display: flex; gap: 8px;">
+      <div class="modal-actions wm-modal-actions-wrap" style="justify-content: space-between; align-items: center;">
+        <button type="button" id="wm-login-open-logs" class="btn btn-secondary wm-auth-mini-btn js-wm-log-btn" title="Журнал запросов и диагностика проблем">📋 Логи</button>
+        <div style="display: flex; gap: 8px; margin-left: auto;">
           <button type="button" id="wm-login-cancel" class="btn btn-secondary">Отмена</button>
           <button type="button" id="wm-login-submit" class="btn btn-primary">🔐 Войти</button>
         </div>
@@ -3774,14 +3774,18 @@
   <div id="modal-wm-write-log" class="modal-overlay">
     <div class="modal-box modal-box-large">
       <div class="modal-header">
-        <h3>📋 Журнал запросов Wikimapia</h3>
+        <h3>📋 Логи и диагностика Wikimapia</h3>
         <button type="button" class="modal-close-x" id="wm-write-log-x">✕</button>
       </div>
-      <div class="modal-content-scroll" style="max-height: 58vh;">
+      <div class="modal-content-scroll" style="max-height: 60vh;">
+        <div id="wm-write-log-problems" class="wm-write-problems-box"></div>
         <pre id="wm-write-log-content" class="wm-write-log-pre"></pre>
       </div>
-      <div class="modal-actions" style="justify-content: space-between;">
-        <button type="button" id="wm-write-log-clear" class="btn btn-secondary">🗑️ Очистить</button>
+      <div class="modal-actions wm-modal-actions-wrap" style="justify-content: space-between;">
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+          <button type="button" id="wm-write-log-clear" class="btn btn-secondary">🗑️ Очистить</button>
+          <button type="button" id="wm-write-log-copy" class="btn btn-secondary">📋 Копировать</button>
+        </div>
         <button type="button" id="wm-write-log-close" class="btn btn-primary">Закрыть</button>
       </div>
     </div>
@@ -3883,9 +3887,9 @@
         <div id="wm-pe-status" class="wm-upload-status" hidden></div>
       </div>
 
-      <div class="modal-actions" style="justify-content: space-between; align-items: center;">
-        <button type="button" id="wm-pe-open-logs" class="btn-link" style="font-size: 11.5px;">📋 Журнал</button>
-        <div style="display: flex; gap: 8px;">
+      <div class="modal-actions wm-modal-actions-wrap" style="justify-content: space-between; align-items: center;">
+        <button type="button" id="wm-pe-open-logs" class="btn btn-secondary wm-auth-mini-btn js-wm-log-btn" title="Журнал запросов и диагностика проблем">📋 Логи</button>
+        <div style="display: flex; gap: 8px; margin-left: auto;">
           <button type="button" id="wm-pe-cancel" class="btn btn-secondary">Отмена</button>
           <button type="button" id="wm-pe-submit" class="btn btn-primary">💾 Сохранить</button>
         </div>
