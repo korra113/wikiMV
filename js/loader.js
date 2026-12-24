@@ -430,22 +430,38 @@
     if (!map || !tag) return 0;
     const b = map.getBounds().pad(0.1);
     const bbox = { w: b.getWest(), s: b.getSouth(), e: b.getEast(), n: b.getNorth() };
+    lastTagBboxKey = `${tag.id || tag.title}:${b.getWest().toFixed(2)},${b.getSouth().toFixed(2)},${b.getEast().toFixed(2)},${b.getNorth().toFixed(2)}`;
     try {
       if (!silent) WM.ui.setStatus(`🏷️ Поиск объектов «${tag.title}»…`);
       const catQuery = tag.id || tag.title;
-      const data = await WM.api.categoryBox(bbox, catQuery, 1);
-      const items = Array.isArray(data.folder) ? data.folder : [];
+      const data = await WM.api.categoryBox(bbox, catQuery, 1, !silent);
+      const items = Array.isArray(data.folder)
+        ? data.folder
+        : (Array.isArray(data.places) ? data.places : []);
+      const tagMatches = (t) =>
+        (tag.id && t && t.id != null && String(t.id) === String(tag.id)) ||
+        (tag.title && t && (t.title || t.name) && String(t.title || t.name).toLowerCase() === tag.title.toLowerCase());
+
       if (items.length) {
         for (const it of items) {
           if (!it.tags) it.tags = [];
-          it.tags.push({ id: tag.id, title: tag.title });
+          if (!it.tags.some(tagMatches)) {
+            it.tags.push({ id: tag.id, title: tag.title });
+          }
         }
-        const added = WM.cache.addItems(null, items);
-        for (const o of added) {
+        const added = WM.cache.addItems(null, items) || [];
+        const touched = new Set(added);
+        if (WM.cache.objects) {
+          for (const it of items) {
+            const existing = WM.cache.objects.get(Number(it.id));
+            if (existing) touched.add(existing);
+          }
+        }
+        for (const o of touched) {
           if (!o.tags) o.tags = [];
-          if (!o.tags.some(t => t.title === tag.title)) {
+          if (!o.tags.some(tagMatches)) {
             o.tags.push({ id: tag.id, title: tag.title });
-            WM.cache.updateObject(o);
+            if (WM.cache.updateObject) WM.cache.updateObject(o);
           }
         }
         WM.view.render();
@@ -456,6 +472,9 @@
       }
     } catch (err) {
       console.warn('[WM Loader] Поиск по категории не удался:', err.message);
+      if (!silent && WM.ui && WM.ui.showToast) {
+        WM.ui.showToast(`⚠️ ${err.message || 'Ошибка поиска по категории'}`);
+      }
     } finally {
       if (!silent) WM.ui.updateStatusFromLoader();
     }
@@ -574,7 +593,10 @@
     update,
     fetchPoint,
     fetchCategoryInBounds,
-    resetTagBbox() { lastTagBboxKey = ''; },
+    resetTagBbox() {
+      clearTimeout(tagFetchTimer);
+      lastTagBboxKey = '';
+    },
     loadVisibleNow,
     precacheArea,
     stopDetailsQueue,
