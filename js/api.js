@@ -264,8 +264,6 @@
       if (signal && signal.aborted) throw new Error('Aborted');
       try {
         const data = await tryRoute(r, q, signal);
-        lastGood = r;
-        store.set('wm_last_route', r);
 
         if (data && data.debug && data.debug.code) {
           const debugCode = Number(data.debug.code);
@@ -301,11 +299,19 @@
             throw e;
           }
 
+          const isDirectTokenErr = (r === 'direct') && (debugCode === 2001 || /token\s+missing|not\s+allowed/i.test(msg));
+          const hasNextRoute = r !== routesToTry[routesToTry.length - 1];
           const e = new Error(msg);
+          if (isDirectTokenErr && hasNextRoute) {
+            if (lastGood === r) lastGood = null;
+            throw e;
+          }
           e.api = true;
           throw e;
         }
 
+        lastGood = r;
+        store.set('wm_last_route', r);
         return data;
       } catch (e) {
         if (signal && signal.aborted) throw e;
