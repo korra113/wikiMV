@@ -21649,6 +21649,106 @@ body.sheet-open .square-btn-top {
   opacity: 0.6;
   cursor: wait;
 }
+
+.wm-search-cat-active-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  border-radius: var(--radius-sm);
+  border: 1.5px solid #a855f7;
+  background: rgba(168, 85, 247, 0.12);
+  color: var(--text-main);
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.wm-search-cat-active-title {
+  font-weight: 700;
+  color: #9333ea;
+  min-width: 0;
+  flex: 1 1 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wm-search-cat-active-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.wm-search-cats-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-bottom: 4px;
+}
+.wm-search-cat-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-secondary);
+  color: var(--text-main);
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.wm-search-cat-item:hover {
+  border-color: var(--accent);
+  background: var(--accent-bg);
+}
+.wm-search-cat-item.active {
+  border-color: #a855f7;
+  background: rgba(168, 85, 247, 0.14);
+}
+.wm-search-cat-left {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.wm-search-cat-chk {
+  font-size: 13px;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.wm-search-cat-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wm-search-cat-id {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, monospace;
+}
+[data-theme="dark"] .wm-search-cat-active-title {
+  color: #c084fc;
+}
+[data-theme="night-vision"] .wm-search-cat-active-banner,
+[data-theme="night-vision"] .wm-search-cat-item.active {
+  background: rgba(239, 68, 68, 0.16);
+  border-color: #ef4444;
+}
+[data-theme="night-vision"] .wm-search-cat-active-title {
+  color: #ef4444;
+}
+[data-theme="night-vision"] .wm-search-cat-item {
+  background: #120303;
+  border-color: #3b0707;
+}
 .wm-poly-photo-edit {
   position: absolute;
   top: 3px;
