@@ -21163,6 +21163,152 @@ body.sheet-open .square-btn-top {
   padding: 5px 9px !important;
   font-size: 11.5px !important;
   border-radius: 7px !important;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wm-modal-actions-wrap {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.js-wm-log-btn {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.js-wm-log-btn.has-problems {
+  border-color: var(--danger) !important;
+  color: var(--danger) !important;
+  background: var(--danger-bg) !important;
+  font-weight: 700;
+}
+
+.wm-write-problems-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.wm-write-env-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.wm-write-env-pill {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-strong);
+  color: var(--text-main);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wm-write-problem-card {
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  border: 1px solid var(--danger);
+  background: var(--danger-bg);
+  color: var(--text-main);
+  word-break: break-word;
+}
+
+.wm-write-problem-card.is-ok {
+  border-color: rgba(22, 163, 74, 0.45);
+  background: rgba(22, 163, 74, 0.1);
+}
+
+.wm-write-problem-title {
+  font-weight: 700;
+  color: var(--danger);
+  margin-bottom: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.wm-write-problem-card.is-ok .wm-write-problem-title {
+  color: #16a34a;
+}
+
+.wm-write-problem-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.wm-write-problem-item {
+  padding-top: 6px;
+  border-top: 1px dashed rgba(239, 68, 68, 0.35);
+  font-size: 11.5px;
+}
+
+.wm-write-problem-item:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+
+.wm-write-problem-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.wm-status-log-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 6px;
+  margin-top: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid currentColor;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  vertical-align: middle;
+}
+
+.wm-status-log-link:hover {
+  opacity: 0.85;
+}
+
+@media (max-width: 480px) {
+  .wm-auth-bar {
+    gap: 6px;
+    padding: 7px 9px;
+  }
+  .wm-auth-bar-btns {
+    width: 100%;
+    justify-content: flex-start;
+  }
+  #modal-wm-write-log .modal-actions .btn,
+  #modal-wm-place-editor .modal-actions .btn,
+  #modal-wm-login .modal-actions .btn {
+    padding: 8px 11px;
+    font-size: 13px;
+  }
+}
+
+[data-theme="night-vision"] .wm-write-env-pill,
+[data-theme="night-vision"] .wm-write-problem-card {
+  background: #120303;
+  border-color: #5c0f0f;
 }
 
 .wm-comment-composer {
