@@ -1220,8 +1220,14 @@
     if (!u || typeof u !== 'string') return '';
     const trimmed = u.trim();
     if (!trimmed) return '';
+    if (trimmed.startsWith('//')) {
+      return 'https:' + trimmed;
+    }
     if (trimmed.startsWith('/')) {
-      return `${config.photosOrigin || 'https://photos.wikimapia.org'}${trimmed}`;
+      const origin = /^\/p\/u\//i.test(trimmed)
+        ? 'https://wikimapia.org'
+        : (config.photosOrigin || 'https://photos.wikimapia.org');
+      return `${origin}${trimmed}`;
     }
     return trimmed.replace(/^http:\/\//i, 'https://');
   }
