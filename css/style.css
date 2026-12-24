@@ -3367,7 +3367,16 @@ body.sheet-open .hover-pill {
   transition: transform 0.28s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0s;
 }
 
-/* 3. СОСТОЯНИЕ: ВО ВЕСЬ ЭКРАН */
+/* 3. СОСТОЯНИЕ: МИНИМАЛИСТИЧНОЕ (ДЛЯ ПРОСМОТРА КАРТЫ) */
+.sheet.open.mini {
+  transform: translate3d(0, calc(92vh - 122px), 0);
+}
+.sheet.open.mini .sheet-alts,
+.sheet.open.mini .sheet-langs {
+  display: none;
+}
+
+/* 4. СОСТОЯНИЕ: ВО ВЕСЬ ЭКРАН */
 .sheet.open.full {
   transform: translate3d(0, 0, 0);
 }
@@ -21195,6 +21204,64 @@ body.sheet-open .square-btn-top {
   border-color: var(--danger);
 }
 
+.wm-upload-status.is-busy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--accent-bg);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.wm-inline-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  min-width: 14px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: wmBusySpin 0.7s linear infinite;
+  vertical-align: -2px;
+  flex-shrink: 0;
+}
+
+@keyframes wmBusySpin {
+  to { transform: rotate(360deg); }
+}
+
+.btn.is-busy,
+.wm-poly-btn.is-busy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  opacity: 0.88;
+  cursor: wait;
+}
+
+.photo-card.is-wm-busy img {
+  opacity: 0.48;
+  filter: grayscale(0.4);
+}
+
+.photo-card-action-btn.is-loading {
+  background: var(--accent, #0284c7);
+  pointer-events: none;
+  cursor: wait;
+}
+
+.photo-card-action-btn .wm-inline-spinner {
+  width: 13px;
+  height: 13px;
+  min-width: 13px;
+}
+
+.tag-filter-action-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
 .wm-poly-tags-wrap {
   display: flex;
   flex-wrap: wrap;
@@ -21501,6 +21568,16 @@ body.sheet-open .square-btn-top {
   .sheet.open {
     transform: none;
     pointer-events: auto;
+  }
+  .sheet.open.mini {
+    height: auto !important;
+    max-height: 148px;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0 0 18px 0;
+    box-shadow: var(--shadow-float);
+  }
+  .sheet.open.mini .sheet-body {
+    display: none;
   }
 }
 
@@ -22405,4 +22482,83 @@ body.sheet-open .square-btn-top {
   color: #ef4444;
   background: rgba(239, 68, 68, 0.16);
   border-color: #5c0f0f;
+}
+
+/* =========================================================================
+   НЕЙРО-FAQ В НАСТРОЙКАХ
+   ========================================================================= */
+.faq-kb-status {
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  margin-bottom: 10px;
+  line-height: 1.35;
+}
+
+.faq-kb-status.is-ready {
+  color: #15803d;
+  background: #dcfce7;
+  border-color: #86efac;
+}
+
+.faq-kb-status.is-warn {
+  color: var(--warning-text);
+  background: var(--warning-bg);
+  border-color: #f59e0b;
+}
+
+[data-theme="dark"] .faq-kb-status.is-ready {
+  color: #86efac;
+  background: #052e16;
+  border-color: #166534;
+}
+
+.faq-textarea {
+  resize: vertical;
+  min-height: 76px;
+  line-height: 1.4;
+  font-family: inherit;
+  user-select: text !important;
+  -webkit-user-select: text !important;
+}
+
+.faq-actions-row {
+  display: flex;
+  gap: 8px;
+}
+
+.faq-copy-btn {
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 10px 14px;
+}
+
+.faq-copy-result {
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-bg);
+  border: 1px solid var(--accent);
+  color: var(--text-main);
+  font-size: 11.5px;
+  line-height: 1.35;
+}
+
+[data-theme="night-vision"] .faq-kb-status,
+[data-theme="night-vision"] .faq-copy-result {
+  background: #120303;
+  border-color: #5c0f0f;
+  color: #f87171;
+}
+
+[data-theme="night-vision"] .faq-kb-status.is-ready {
+  border-color: #ef4444;
+  color: #ef4444;
 }
