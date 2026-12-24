@@ -1,0 +1,2298 @@
+// js/wmWrite.js — Неофициальный клиентский модуль записи в Wikimapia
+(function () {
+  const WM = window.WM = window.WM || {};
+
+  const SESSION_STORAGE_KEY = 'wm_wm_session_v1';
+  const CONFIG_STORAGE_KEY = 'wm_wm_write_config_v1';
+  const PROXY_STATE_STORAGE_KEY = 'wm_wm_write_proxy_state_v1';
+  const PROXY_FAIL_COOLDOWN_MS = 5 * 60 * 1000;
+  const MAX_DEBUG_LOGS = 60;
+
+  const DEFAULT_YANDEX_PROXY = 'https://functions.yandexcloud.net/d4e100u26krnn0mkl3ma';
+  const DEFAULT_CF_PROXY = 'https://weather-soil-proxy.sylar1907942.workers.dev';
+
+  const DEFAULT_CONFIG = {
+    apiUrl: 'https://api.wikimapia.org/',
+    httpApiUrl: 'http://api.wikimapia.org/',
+    photosUrl: 'https://photos.wikimapia.org/ajax/photoUploader/',
+    photosOrigin: 'https://photos.wikimapia.org',
+    webLoginUrl: 'https://wikimapia.org/user/login/',
+    proxyMode: 'auto', // 'auto' | 'proxy' | 'yandex' | 'cf' | 'direct'
+    yandexProxyUrl: DEFAULT_YANDEX_PROXY,
+    cfProxyUrl: DEFAULT_CF_PROXY,
+    apiKey: '', // Пусто = использовать активный ключ из WM.api.activeKey
+    timeoutMs: 18000,
+    maxPhotoBytes: 1900000,
+    minPhotoBytesSkipRecompress: 650000,
+    minPhotoBytesUpscaleThreshold: 700000,
+    jpegQualityStart: 0.95,
+    jpegQualityMin: 0.30,
+    defaultLanguage: 'ru',
+    userAgent: 'Mozilla/5.0 (Linux; Android) WikimapiaClient',
+    preferHttpForWrite: true,
+    debugLogging: true
+  };
+
+  const UPDATE_PLACE_CODES = {
+    1: 'Объект не найден',
+    2: 'Объект защищён от редактирования',
+    3: 'Объект удалён',
+    4: 'Слишком много действий, попробуйте позже',
+    5: 'Ошибка проверки данных объекта',
+    6: 'Ошибка полигона',
+    7: 'Полигон слишком далеко',
+    8: 'Полигон слишком длинный',
+    9: 'Полигон слишком маленький',
+    10: 'Полигон слишком большой',
+    11: 'Полигон имеет самопересечения',
+    15: 'Дочерний объект должен иметь название',
+    16: 'Родительский объект не найден',
+    17: 'Родительский объект не может быть дочерним',
+    20: 'Успешно сохранено',
+    21: 'Не удалось сохранить изменения',
+    22: 'Сервер на техобслуживании',
+    23: 'Объект находится в процессе удаления',
+    24: 'Доступ запрещён',
+    2002: 'Ошибка удаления фотографии (фото не найдено или недоступно)',
+    2003: 'Ошибка восстановления фотографии',
+    2004: 'Ошибка управления фотографиями объекта'
+  };
+
+  let config = { ...DEFAULT_CONFIG };
+  let session = { uid: '', pwh: '', username: '', updatedAt: 0 };
+  let proxyHealth = {
+    preferred: 'yandex', // В РФ Cloudflare заблокирован, поэтому стартуем с Yandex
+    failedAt: { yandex: 0, cf: 0 },
+    lastError: { yandex: '', cf: '' },
+    lastUsed: ''
+  };
+  const debugLogs = [];
+
+  const $ = id => document.getElementById(id);
+
+  function loadProxyHealth() {
+    try {
+      const raw = localStorage.getItem(PROXY_STATE_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          proxyHealth = {
+            preferred: parsed.preferred === 'cf' ? 'cf' : 'yandex',
+            failedAt: {
+              yandex: Number(parsed.failedAt?.yandex) || 0,
+              cf: Number(parsed.failedAt?.cf) || 0
+            },
+            lastError: {
+              yandex: String(parsed.lastError?.yandex || ''),
+              cf: String(parsed.lastError?.cf || '')
+            },
+            lastUsed: String(parsed.lastUsed || '')
+          };
+        }
+      }
+    } catch (e) {}
+  }
+
+  function saveProxyHealth() {
+    try {
+      localStorage.setItem(PROXY_STATE_STORAGE_KEY, JSON.stringify(proxyHealth));
+    } catch (e) {}
+    updateProxyStatusUI();
+  }
+
+  function resetProxyHealth() {
+    proxyHealth = {
+      preferred: 'yandex',
+      failedAt: { yandex: 0, cf: 0 },
+      lastError: { yandex: '', cf: '' },
+      lastUsed: ''
+    };
+    saveProxyHealth();
+  }
+
+  function loadConfig() {
+    try {
+      const raw = localStorage.getItem(CONFIG_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          config = { ...DEFAULT_CONFIG, ...parsed };
+        }
+      }
+    } catch (e) {}
+  }
+
+  function saveConfig() {
+    try {
+      localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
+    } catch (e) {}
+  }
+
+  function loadSession() {
+    try {
+      const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          session = {
+            uid: parsed.uid ? String(parsed.uid) : '',
+            pwh: parsed.pwh ? String(parsed.pwh) : '',
+            username: parsed.username ? String(parsed.username) : '',
+            updatedAt: Number(parsed.updatedAt) || 0
+          };
+        }
+      }
+    } catch (e) {}
+  }
+
+  const WIKIMAPIA_API_COOKIE_URLS = [
+    'https://api.wikimapia.org',
+    'http://api.wikimapia.org',
+    'https://wikimapia.org',
+    'http://wikimapia.org',
+    'https://www.wikimapia.org',
+    'http://www.wikimapia.org'
+  ];
+
+  const WIKIMAPIA_PHOTO_COOKIE_URLS = [
+    'https://photos.wikimapia.org',
+    'http://photos.wikimapia.org',
+    'https://api.photos.wikimapia.org',
+    'http://api.photos.wikimapia.org'
+  ];
+
+  function getCapCookiesPlugin() {
+    try {
+      return window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorCookies;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function isWikimapiaHostUrl(targetUrl) {
+    try {
+      const host = new URL(targetUrl).hostname.toLowerCase();
+      return host === 'wikimapia.org' || host.endsWith('.wikimapia.org');
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function isWikimapiaPhotoUrl(targetUrl) {
+    try {
+      const host = new URL(targetUrl).hostname.toLowerCase();
+      return host === 'photos.wikimapia.org' || host === 'api.photos.wikimapia.org';
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async function applyNativePhotoCookies(CapCookies, uid, pwh) {
+    if (!CapCookies) return;
+    const tasks = [];
+    for (const u of WIKIMAPIA_PHOTO_COOKIE_URLS) {
+      if (uid && pwh && typeof CapCookies.setCookie === 'function') {
+        tasks.push(CapCookies.setCookie({ url: u, key: 'uid', value: String(uid) }).catch(() => {}));
+        tasks.push(CapCookies.setCookie({ url: u, key: 'pwh', value: String(pwh) }).catch(() => {}));
+      } else if ((!uid || !pwh) && typeof CapCookies.deleteCookie === 'function') {
+        tasks.push(CapCookies.deleteCookie({ url: u, key: 'uid' }).catch(() => {}));
+        tasks.push(CapCookies.deleteCookie({ url: u, key: 'pwh' }).catch(() => {}));
+      }
+    }
+    await Promise.all(tasks);
+  }
+
+  async function clearNativeApiCookies(targetUrl = '') {
+    const CapCookies = getCapCookiesPlugin();
+    if (!CapCookies) {
+      return { hasAnyCookies: false, hasMatchingAuth: false, cookies: {} };
+    }
+    if (targetUrl && !isWikimapiaHostUrl(targetUrl)) {
+      return { hasAnyCookies: false, hasMatchingAuth: false, cookies: {} };
+    }
+
+    const isPhotoTarget = !!(targetUrl && isWikimapiaPhotoUrl(targetUrl));
+    const urls = isPhotoTarget ? [...WIKIMAPIA_PHOTO_COOKIE_URLS] : [...WIKIMAPIA_API_COOKIE_URLS];
+    if (targetUrl) {
+      try {
+        const origin = new URL(targetUrl).origin;
+        if (origin && !urls.includes(origin)) urls.unshift(origin);
+      } catch (e) {}
+    }
+
+    const keysToDelete = isPhotoTarget ? ['PHPSESSID', 'pw'] : ['PHPSESSID', 'pw', 'uid', 'pwh'];
+    const tasks = [];
+    for (const u of urls) {
+      if (typeof CapCookies.deleteCookie === 'function') {
+        for (const key of keysToDelete) {
+          tasks.push(CapCookies.deleteCookie({ url: u, key }).catch(() => {}));
+        }
+      }
+      if (!isPhotoTarget && typeof CapCookies.clearCookies === 'function') {
+        tasks.push(CapCookies.clearCookies({ url: u }).catch(() => {}));
+      }
+    }
+    await Promise.all(tasks);
+
+    if (targetUrl && typeof CapCookies.getCookies === 'function') {
+      let cookies = await CapCookies.getCookies({ url: targetUrl }).catch(() => null);
+      if (cookies && typeof cookies === 'object') {
+        const hasSessionLeak = !!(cookies.PHPSESSID || cookies.pw);
+        const hasStaleAuth = (cookies.uid && String(cookies.uid) !== session.uid) || (cookies.pwh && String(cookies.pwh) !== session.pwh);
+        if ((hasSessionLeak || hasStaleAuth) && typeof CapCookies.clearAllCookies === 'function') {
+          await CapCookies.clearAllCookies().catch(() => {});
+          await applyNativePhotoCookies(CapCookies, session.uid, session.pwh);
+          cookies = await CapCookies.getCookies({ url: targetUrl }).catch(() => ({}));
+        }
+        const safeCookies = (cookies && typeof cookies === 'object') ? cookies : {};
+        const hasMatchingAuth = !!(
+          session.uid &&
+          session.pwh &&
+          String(safeCookies.uid || '') === session.uid &&
+          String(safeCookies.pwh || '') === session.pwh
+        );
+        return {
+          hasAnyCookies: Object.keys(safeCookies).length > 0,
+          hasMatchingAuth,
+          cookies: safeCookies
+        };
+      }
+    }
+
+    return { hasAnyCookies: false, hasMatchingAuth: false, cookies: {} };
+  }
+
+  async function syncNativeCookies(uid, pwh) {
+    try {
+      const CapCookies = getCapCookiesPlugin();
+      if (CapCookies) {
+        await clearNativeApiCookies().catch(() => {});
+        await applyNativePhotoCookies(CapCookies, uid, pwh);
+      }
+    } catch (e) {}
+
+    try {
+      if (typeof window.cookieStore !== 'undefined' && window.cookieStore) {
+        if (uid && pwh && typeof window.cookieStore.set === 'function') {
+          window.cookieStore.set({ name: 'uid', value: String(uid), path: '/' }).catch(() => {});
+          window.cookieStore.set({ name: 'pwh', value: String(pwh), path: '/' }).catch(() => {});
+        } else if (!uid && !pwh && typeof window.cookieStore.delete === 'function') {
+          window.cookieStore.delete('uid').catch(() => {});
+          window.cookieStore.delete('pwh').catch(() => {});
+        }
+      }
+    } catch (e) {}
+  }
+
+  function setSession(next) {
+    session = {
+      uid: next && next.uid ? String(next.uid).trim() : '',
+      pwh: next && next.pwh ? String(next.pwh).trim() : '',
+      username: next && next.username ? String(next.username).trim() : '',
+      updatedAt: (next && next.uid && next.pwh) ? Date.now() : 0
+    };
+    try {
+      if (session.uid && session.pwh) {
+        localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+      } else {
+        localStorage.removeItem(SESSION_STORAGE_KEY);
+      }
+    } catch (e) {}
+    syncNativeCookies(session.uid, session.pwh);
+    notifySessionChange();
+    return getSession();
+  }
+
+  function clearSession() {
+    return setSession({ uid: '', pwh: '', username: '' });
+  }
+
+  function getSession() {
+    return { ...session };
+  }
+
+  function isAuthenticated() {
+    return !!(session.uid && session.pwh);
+  }
+
+  function notifySessionChange() {
+    try {
+      window.dispatchEvent(new CustomEvent('wm:auth-changed', { detail: getSession() }));
+    } catch (e) {}
+    updateSettingsAccountUI();
+  }
+
+  function resolveApiKey(overrideKey) {
+    const k = (overrideKey || config.apiKey || '').trim();
+    if (k) return k;
+    if (WM.api && WM.api.activeKey) return WM.api.activeKey;
+    return '';
+  }
+
+  function pushDebugLog(entry) {
+    const rec = {
+      ts: new Date().toISOString(),
+      method: entry.method || 'GET',
+      url: entry.url || '',
+      transport: entry.transport || 'fetch',
+      status: entry.status != null ? entry.status : null,
+      raw: typeof entry.raw === 'string' ? entry.raw.slice(0, 4000) : '',
+      error: entry.error || ''
+    };
+    debugLogs.unshift(rec);
+    if (debugLogs.length > MAX_DEBUG_LOGS) debugLogs.length = MAX_DEBUG_LOGS;
+    if (config.debugLogging) {
+      if (rec.error) {
+        console.warn(`[WM.wmWrite] ${rec.method} ${rec.url} -> HTTP ${rec.status} ERR: ${rec.error}`, rec.raw);
+      } else {
+        console.log(`[WM.wmWrite] ${rec.method} ${rec.url} -> HTTP ${rec.status}`, rec.raw);
+      }
+    }
+    return rec;
+  }
+
+  function getCookieHeader() {
+    if (!isAuthenticated()) return '';
+    return `uid=${session.uid}; pwh=${session.pwh}`;
+  }
+
+  function sanitizeUrlForLog(url) {
+    return String(url || '')
+      .replace(/([?&]password=)[^&]*/gi, '$1***')
+      .replace(/(password%3D)[^%&]*/gi, '$1***');
+  }
+
+  function normalizeProxyBase(rawUrl) {
+    const s = String(rawUrl || '').trim().replace(/\/+$/, '');
+    if (!s) return '';
+    return /^https?:\/\//i.test(s) ? s : ('https://' + s);
+  }
+
+  function buildProxiedUrl(proxyBase, targetUrl) {
+    const base = normalizeProxyBase(proxyBase);
+    if (!base) return targetUrl;
+    const sep = base.includes('?') ? '&' : '?';
+    return `${base}${sep}url=${encodeURIComponent(targetUrl)}`;
+  }
+
+  function getProxyCandidates(modeOverride = null) {
+    const mode = modeOverride || config.proxyMode || 'auto';
+    if (mode === 'direct') return [];
+
+    const yandexUrl = normalizeProxyBase(config.yandexProxyUrl || DEFAULT_YANDEX_PROXY);
+    const cfUrl = normalizeProxyBase(config.cfProxyUrl || DEFAULT_CF_PROXY);
+    const yandex = yandexUrl ? { id: 'yandex', name: 'Yandex Cloud', url: yandexUrl } : null;
+    const cf = cfUrl ? { id: 'cf', name: 'Cloudflare Worker', url: cfUrl } : null;
+
+    if (mode === 'yandex') return yandex ? [yandex] : [];
+    if (mode === 'cf') return cf ? [cf] : [];
+
+    const now = Date.now();
+    const all = [yandex, cf].filter(Boolean);
+    if (all.length <= 1) return all;
+
+    const isHealthy = (p) => !(proxyHealth.failedAt[p.id] && (now - proxyHealth.failedAt[p.id] < PROXY_FAIL_COOLDOWN_MS));
+    const pref = proxyHealth.preferred || 'yandex';
+
+    return [...all].sort((a, b) => {
+      const ha = isHealthy(a) ? 0 : 1;
+      const hb = isHealthy(b) ? 0 : 1;
+      if (ha !== hb) return ha - hb;
+      if (a.id === pref && b.id !== pref) return -1;
+      if (b.id === pref && a.id !== pref) return 1;
+      return a.id === 'yandex' ? -1 : 1;
+    });
+  }
+
+  function isProxyFailoverResponse(res) {
+    if (!res) return true;
+    if (res.status === 0 || res.status >= 500) return true;
+    const raw = typeof res.rawText === 'string' ? res.rawText.trim() : '';
+    const json = safeParseJson(raw);
+    if (json && typeof json === 'object' && !Array.isArray(json)) {
+      const errMsg = typeof json.error === 'string' ? json.error : '';
+      if (/Upstream request failed|Wikimapia Proxy Failed|Missing target URL/i.test(errMsg)) {
+        return true;
+      }
+    }
+    if ((res.status === 403 || res.status === 404 || res.status === 429) && !json) {
+      const headers = res.headers || {};
+      const hasWmSetCookie = Object.keys(headers).some(k => k.toLowerCase() === 'x-wm-set-cookie');
+      if (!hasWmSetCookie) return true;
+    }
+    return false;
+  }
+
+  function markProxySuccess(proxyId) {
+    if (!proxyId) return;
+    proxyHealth.preferred = proxyId;
+    proxyHealth.failedAt[proxyId] = 0;
+    proxyHealth.lastError[proxyId] = '';
+    proxyHealth.lastUsed = proxyId;
+    saveProxyHealth();
+  }
+
+  function markProxyFailed(proxyId, errMsg, candidates) {
+    if (!proxyId) return;
+    proxyHealth.failedAt[proxyId] = Date.now();
+    proxyHealth.lastError[proxyId] = String(errMsg || 'Ошибка прокси').slice(0, 140);
+    if (proxyHealth.preferred === proxyId && Array.isArray(candidates)) {
+      const alt = candidates.find(c => c && c.id !== proxyId);
+      if (alt) proxyHealth.preferred = alt.id;
+    }
+    saveProxyHealth();
+  }
+
+  function uint8ToBase64(bytes) {
+    const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+    const chunkSize = 0x8000;
+    let binary = '';
+    for (let i = 0; i < arr.length; i += chunkSize) {
+      const slice = arr.subarray(i, i + chunkSize);
+      binary += String.fromCharCode.apply(null, slice);
+    }
+    return btoa(binary);
+  }
+
+  function base64ToUint8(b64) {
+    const clean = String(b64 || '').replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+    const bin = atob(clean);
+    const len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  }
+
+  function isCapacitorRuntime() {
+    return !!(window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp);
+  }
+
+  // Универсальный HTTP-клиент: CapacitorHttp (если доступен в APK) или fetch
+  async function httpRequest({
+    method = 'POST',
+    url,
+    headers = {},
+    body = null,
+    isBinary = false,
+    capacitorDataType = null,
+    capacitorFormData = null,
+    browserFormData = null,
+    responseType = 'text',
+    timeoutMs = null,
+    credentials = 'same-origin'
+  }) {
+    const effectiveTimeout = Math.max(2000, Number(timeoutMs || config.timeoutMs) || DEFAULT_CONFIG.timeoutMs);
+    const CapHttp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp;
+    const viaProxy = !!arguments[0]?.viaProxy;
+    const proxyId = arguments[0]?.proxyId || '';
+    const transportSuffix = viaProxy ? `proxy:${proxyId || 'custom'}` : 'direct';
+
+    if (CapHttp && typeof CapHttp.request === 'function') {
+      try {
+        const reqHeaders = { ...(headers || {}) };
+        if (!Object.keys(reqHeaders).some(k => k.toLowerCase() === 'user-agent') && config.userAgent) {
+          reqHeaders['User-Agent'] = config.userAgent;
+        }
+        const cookieHeaderKey = Object.keys(reqHeaders).find(k => k.toLowerCase() === 'cookie');
+        if (viaProxy) {
+          if (cookieHeaderKey) {
+            if (!Object.keys(reqHeaders).some(k => k.toLowerCase() === 'x-wm-cookie')) {
+              reqHeaders['X-WM-Cookie'] = reqHeaders[cookieHeaderKey];
+            }
+            delete reqHeaders[cookieHeaderKey];
+          }
+        } else {
+          const cookieState = await clearNativeApiCookies(url);
+          if (cookieHeaderKey && cookieState.hasAnyCookies && cookieState.hasMatchingAuth && !cookieState.cookies.PHPSESSID && !cookieState.cookies.pw) {
+            delete reqHeaders[cookieHeaderKey];
+          }
+        }
+
+        const reqOpts = {
+          method,
+          url,
+          headers: reqHeaders,
+          connectTimeout: effectiveTimeout,
+          readTimeout: effectiveTimeout,
+          responseType: responseType || 'text'
+        };
+
+        if (method !== 'GET' && method !== 'HEAD') {
+          const ctKey = Object.keys(reqHeaders).find(k => k.toLowerCase() === 'content-type');
+          const ctVal = ctKey ? String(reqHeaders[ctKey] || '').toLowerCase() : '';
+
+          if (capacitorFormData && capacitorDataType === 'formData') {
+            reqOpts.dataType = 'formData';
+            reqOpts.data = capacitorFormData;
+          } else if (isBinary && body != null) {
+            const bytes = body instanceof Uint8Array
+              ? body
+              : (body instanceof ArrayBuffer ? new Uint8Array(body) : null);
+            if (bytes) {
+              reqOpts.dataType = capacitorDataType || 'file';
+              reqOpts.data = uint8ToBase64(bytes);
+            } else if (capacitorFormData) {
+              reqOpts.dataType = 'formData';
+              reqOpts.data = capacitorFormData;
+            } else {
+              reqOpts.data = body;
+            }
+          } else if (body != null) {
+            if (capacitorDataType) {
+              reqOpts.dataType = capacitorDataType;
+            }
+            if (
+              ctVal.includes('application/x-www-form-urlencoded') &&
+              typeof body === 'string' &&
+              capacitorDataType !== 'text'
+            ) {
+              const obj = {};
+              const sp = new URLSearchParams(body);
+              for (const [k, v] of sp.entries()) {
+                obj[k] = v;
+              }
+              reqOpts.data = obj;
+              reqOpts.dataType = 'object';
+            } else {
+              reqOpts.data = body;
+            }
+          }
+        }
+
+        const res = await CapHttp.request(reqOpts);
+        await clearNativeApiCookies(url).catch(() => {});
+        const rawText = responseType === 'arraybuffer' || responseType === 'blob'
+          ? `[binary ${typeof res.data === 'string' ? res.data.length : 0} b64 chars]`
+          : (typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? ''));
+        const emptyHint = (!rawText && res.headers)
+          ? `[empty; ct=${res.headers['Content-Type'] || res.headers['content-type'] || '-'}, len=${res.headers['Content-Length'] || res.headers['content-length'] || '-'}, loc=${res.headers['Location'] || res.headers['location'] || '-'}]`
+          : '';
+        pushDebugLog({
+          method,
+          url: sanitizeUrlForLog(url),
+          transport: `CapacitorHttp(${transportSuffix}${reqOpts.dataType ? ',' + reqOpts.dataType : ''})`,
+          status: res.status,
+          raw: rawText || emptyHint
+        });
+        return {
+          status: res.status,
+          ok: res.status >= 200 && res.status < 300,
+          headers: res.headers || {},
+          rawText,
+          rawData: res.data,
+          _viaProxy: viaProxy,
+          _proxyId: proxyId
+        };
+      } catch (err) {
+        pushDebugLog({
+          method,
+          url: sanitizeUrlForLog(url),
+          transport: `CapacitorHttp(${transportSuffix})`,
+          status: 0,
+          error: err && err.message ? err.message : String(err)
+        });
+        throw err;
+      }
+    }
+
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), effectiveTimeout);
+    try {
+      const fetchHeaders = {};
+      if (headers && typeof headers === 'object') {
+        for (const [k, v] of Object.entries(headers)) {
+          const lk = k.toLowerCase();
+          if (lk === 'cookie') {
+            if (viaProxy && v != null && !headers['X-WM-Cookie'] && !headers['x-wm-cookie']) {
+              fetchHeaders['X-WM-Cookie'] = v;
+            }
+            continue;
+          }
+          if (lk === 'user-agent') continue;
+          if (browserFormData && lk === 'content-type') continue;
+          if (v != null) fetchHeaders[k] = v;
+        }
+      }
+      const fetchOpts = {
+        method,
+        headers: fetchHeaders,
+        credentials: viaProxy ? 'omit' : (credentials || 'same-origin'),
+        signal: ctl.signal
+      };
+      if (method !== 'GET' && method !== 'HEAD') {
+        if (browserFormData) fetchOpts.body = browserFormData;
+        else if (body != null) fetchOpts.body = body;
+      }
+      const res = await fetch(url, fetchOpts);
+      const hdrObj = {};
+      try {
+        res.headers.forEach((v, k) => { hdrObj[k.toLowerCase()] = v; });
+      } catch (e) {}
+
+      if (responseType === 'blob' || responseType === 'arraybuffer') {
+        const blob = await res.blob();
+        pushDebugLog({
+          method,
+          url: sanitizeUrlForLog(url),
+          transport: `fetch(${transportSuffix},binary)`,
+          status: res.status,
+          raw: `[blob ${blob.size} bytes]`
+        });
+        return {
+          status: res.status,
+          ok: res.ok,
+          headers: hdrObj,
+          rawText: '',
+          blob,
+          _viaProxy: viaProxy,
+          _proxyId: proxyId
+        };
+      }
+
+      const rawText = await res.text();
+      pushDebugLog({
+        method,
+        url: sanitizeUrlForLog(url),
+        transport: `fetch(${transportSuffix})`,
+        status: res.status,
+        raw: rawText
+      });
+      return {
+        status: res.status,
+        ok: res.ok,
+        headers: hdrObj,
+        rawText,
+        _viaProxy: viaProxy,
+        _proxyId: proxyId
+      };
+    } catch (err) {
+      const rawMsg = (err && err.name === 'AbortError')
+        ? `Таймаут запроса (${effectiveTimeout} мс)`
+        : (err && err.message ? err.message : String(err));
+      const isBrowserCorsBlock = !isCapacitorRuntime() && /failed to fetch|networkerror|load failed|cors/i.test(rawMsg);
+      const msg = isBrowserCorsBlock
+        ? (viaProxy
+            ? `Прокси (${proxyId || 'proxy'}) недоступен или заблокирован: ${rawMsg}`
+            : 'Браузер заблокировал кросс-доменный запрос (CORS / ограничение Set-Cookie и заголовка Cookie). Включите прокси или используйте Capacitor APK.')
+        : rawMsg;
+      pushDebugLog({
+        method,
+        url: sanitizeUrlForLog(url),
+        transport: `fetch(${transportSuffix})`,
+        status: 0,
+        error: msg
+      });
+      const outErr = new Error(msg);
+      outErr.corsBlocked = isBrowserCorsBlock;
+      outErr.isNetworkOrTimeout = true;
+      throw outErr;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function requestWithWmTransport(reqOpts) {
+    const mode = config.proxyMode || 'auto';
+    const hasNative = isCapacitorRuntime();
+    const baseTimeout = Math.max(2000, Number(reqOpts.timeoutMs || config.timeoutMs) || DEFAULT_CONFIG.timeoutMs);
+
+    const tryDirectFirst = (mode === 'direct') || (mode === 'auto' && hasNative);
+    const allowProxyFallback = (mode !== 'direct');
+
+    if (tryDirectFirst) {
+      try {
+        return await httpRequest({ ...reqOpts, viaProxy: false });
+      } catch (directErr) {
+        if (!allowProxyFallback || mode === 'direct') throw directErr;
+      }
+    }
+
+    const candidates = getProxyCandidates(mode === 'auto' ? 'proxy' : mode);
+    if (!candidates.length) {
+      throw new Error('Не настроены URL прокси-серверов (Yandex / Cloudflare)');
+    }
+
+    let lastErr = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const p = candidates[i];
+      const hasNext = i < candidates.length - 1;
+      const attemptTimeout = hasNext ? Math.min(baseTimeout, 8500) : baseTimeout;
+      const proxiedUrl = buildProxiedUrl(p.url, reqOpts.url);
+      const attemptBody = typeof reqOpts.browserFormDataFactory === 'function'
+        ? reqOpts.browserFormDataFactory()
+        : reqOpts.browserFormData;
+
+      try {
+        const res = await httpRequest({
+          ...reqOpts,
+          url: proxiedUrl,
+          browserFormData: attemptBody,
+          timeoutMs: attemptTimeout,
+          viaProxy: true,
+          proxyId: p.id
+        });
+        if (isProxyFailoverResponse(res)) {
+          const proxyErr = new Error(`Прокси ${p.name} вернул HTTP ${res.status}`);
+          markProxyFailed(p.id, proxyErr.message, candidates);
+          lastErr = proxyErr;
+          continue;
+        }
+        markProxySuccess(p.id);
+        return res;
+      } catch (err) {
+        markProxyFailed(p.id, err && err.message ? err.message : 'Ошибка сети', candidates);
+        lastErr = err;
+      }
+    }
+
+    throw lastErr || new Error('Все прокси-серверы (Yandex и Cloudflare) недоступны');
+  }
+
+  function safeParseJson(rawText) {
+    if (!rawText || typeof rawText !== 'string') return null;
+    try {
+      return JSON.parse(rawText.trim());
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function extractCookiesFromResponse(headersObj, jsonBody) {
+    let uid = '';
+    let pwh = '';
+
+    // 1. Разбор Set-Cookie и прокси-заголовка X-WM-Set-Cookie
+    if (headersObj && typeof headersObj === 'object') {
+      const setCookieEntries = [];
+      for (const [k, v] of Object.entries(headersObj)) {
+        const lk = k.toLowerCase();
+        if (lk === 'set-cookie' && v != null) {
+          if (Array.isArray(v)) setCookieEntries.push(...v);
+          else setCookieEntries.push(String(v));
+        } else if (lk === 'x-wm-set-cookie' && v != null) {
+          try {
+            const parsed = typeof v === 'string' ? JSON.parse(v) : v;
+            if (Array.isArray(parsed)) setCookieEntries.push(...parsed.map(String));
+            else if (parsed != null) setCookieEntries.push(String(parsed));
+          } catch (e) {
+            setCookieEntries.push(String(v));
+          }
+        }
+      }
+      const joined = setCookieEntries.join('; ');
+      if (joined) {
+        const mUid = joined.match(/(?:^|[;\s,])uid=([^;\s,]+)/i);
+        const mPwh = joined.match(/(?:^|[;\s,])pwh=([^;\s,]+)/i);
+        if (mUid) uid = decodeURIComponent(mUid[1]);
+        if (mPwh) pwh = decodeURIComponent(mPwh[1]);
+      }
+    }
+
+    // 2. Разбор из JSON-тела
+    if (jsonBody && typeof jsonBody === 'object') {
+      const candidates = [
+        jsonBody,
+        jsonBody.user,
+        jsonBody.cookie,
+        jsonBody.cookies,
+        jsonBody.session,
+        jsonBody.data
+      ];
+      for (const c of candidates) {
+        if (!c || typeof c !== 'object') continue;
+        if (!uid && (c.uid || c.user_id || c.userId)) uid = String(c.uid || c.user_id || c.userId);
+        if (!pwh && c.pwh) pwh = String(c.pwh);
+      }
+    }
+
+    // 3. Проверка document.cookie (если среда позволила сохранить)
+    if ((!uid || !pwh) && typeof document !== 'undefined' && document.cookie) {
+      const mUid = document.cookie.match(/(?:^|;\s*)uid=([^;]+)/i);
+      const mPwh = document.cookie.match(/(?:^|;\s*)pwh=([^;]+)/i);
+      if (!uid && mUid) uid = decodeURIComponent(mUid[1]);
+      if (!pwh && mPwh) pwh = decodeURIComponent(mPwh[1]);
+    }
+
+    return { uid: uid.trim(), pwh: pwh.trim() };
+  }
+
+  function buildApiUrlCandidates(preferredBase) {
+    const list = [];
+    const add = (u) => {
+      if (!u) return;
+      const norm = u.endsWith('/') ? u : (u + '/');
+      if (!list.includes(norm)) list.push(norm);
+    };
+    const isHttpsPage = typeof location !== 'undefined' && location.protocol === 'https:' && !window.Capacitor;
+    if (isHttpsPage) {
+      add(config.apiUrl);
+      add(preferredBase);
+    } else {
+      add(preferredBase);
+      add(config.apiUrl);
+      add(config.httpApiUrl);
+    }
+    return list;
+  }
+
+  // =========================================================================
+  // 1. АВТОРИЗАЦИЯ (получение uid и pwh)
+  // =========================================================================
+  async function login(username, password, opts = {}) {
+    const cleanUser = String(username || '').trim();
+    const cleanPass = String(password || '');
+    if (!cleanUser || !cleanPass) {
+      throw new Error('Укажите логин и пароль от Wikimapia');
+    }
+
+    const apiKey = resolveApiKey(opts.apiKey);
+    const queryParams = new URLSearchParams();
+    queryParams.set('function', 'user.login');
+    queryParams.set('format', 'json');
+    if (apiKey) queryParams.set('key', apiKey);
+    queryParams.set('login', cleanUser);
+    queryParams.set('password', cleanPass);
+
+    const preferredBase = config.preferHttpForWrite ? config.httpApiUrl : config.apiUrl;
+    const apiBases = buildApiUrlCandidates(preferredBase);
+    const hasNativeHttp = !!(window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp);
+    let lastError = null;
+    let browserVerifiedUid = '';
+
+    for (const baseUrl of apiBases) {
+      try {
+        const res = await requestWithWmTransport({
+          method: 'GET',
+          url: `${baseUrl}?${queryParams.toString()}`,
+          headers: hasNativeHttp ? { 'User-Agent': config.userAgent } : {},
+          credentials: 'same-origin',
+          timeoutMs: opts.timeoutMs
+        });
+
+        const data = safeParseJson(res.rawText);
+        if (data && data.debug && data.debug.code) {
+          throw new Error(data.debug.message || `Ошибка API (${data.debug.code})`);
+        }
+        if (data && data.error) {
+          throw new Error(typeof data.error === 'string' ? data.error : (data.error.message || JSON.stringify(data.error)));
+        }
+        if (data && data.code != null && Number(data.code) !== 200 && Number(data.code) !== 1) {
+          throw new Error(data.message || `Ошибка авторизации (code ${data.code})`);
+        }
+
+        const extracted = extractCookiesFromResponse(res.headers, data);
+        if (extracted.uid && extracted.pwh) {
+          const displayName = (data && (data.userName || data.username || data.login || data.name || (data.user && data.user.name))) || cleanUser;
+          return setSession({
+            uid: extracted.uid,
+            pwh: extracted.pwh,
+            username: displayName
+          });
+        }
+        if (res.ok && data && (Number(data.code) === 200 || extracted.uid) && !extracted.pwh) {
+          browserVerifiedUid = extracted.uid || browserVerifiedUid;
+          if (!hasNativeHttp && !res._viaProxy) {
+            const uidInput = $('wm-login-uid-manual');
+            if (uidInput && browserVerifiedUid && !uidInput.value) uidInput.value = browserVerifiedUid;
+            throw new Error(
+              `Сервер принял логин/пароль${browserVerifiedUid ? ` (uid: ${browserVerifiedUid})` : ''}, ` +
+              `но браузер (localhost/PWA) скрывает заголовок Set-Cookie (pwh) от JavaScript. ` +
+              `Для автоматического входа используйте APK (Capacitor) или введите uid и pwh вручную ниже.`
+            );
+          }
+        }
+        lastError = new Error('Сервер API не вернул куки uid и pwh');
+      } catch (err) {
+        lastError = err;
+        if (browserVerifiedUid && !hasNativeHttp && config.proxyMode === 'direct') {
+          throw err;
+        }
+      }
+    }
+
+    // Fallback: веб-логин через форму сайта https://wikimapia.org/user/login/
+    try {
+      const webParams = new URLSearchParams();
+      webParams.set('login', cleanUser);
+      webParams.set('password', cleanPass);
+
+      const webRes = await requestWithWmTransport({
+        method: 'POST',
+        url: config.webLoginUrl,
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'User-Agent': config.userAgent
+        },
+        body: webParams.toString()
+      });
+
+      const webData = safeParseJson(webRes.rawText);
+      const webCookies = extractCookiesFromResponse(webRes.headers, webData);
+      if (webCookies.uid && webCookies.pwh) {
+        return setSession({
+          uid: webCookies.uid,
+          pwh: webCookies.pwh,
+          username: cleanUser
+        });
+      }
+      throw new Error('Веб-логин не вернул uid и pwh (возможно, требуются скрытые поля формы или браузер заблокировал Set-Cookie по CORS)');
+    } catch (fallbackErr) {
+      const reason = (fallbackErr && fallbackErr.message) || (lastError && lastError.message) || 'Не удалось выполнить вход';
+      throw new Error(reason);
+    }
+  }
+
+  // =========================================================================
+  // 2. СЖАТИЕ И ЗАГРУЗКА ФОТО К ОБЪЕКТУ
+  // =========================================================================
+  function loadImageElementFromBlob(blob) {
+    return new Promise((resolve, reject) => {
+      const objUrl = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        reject(new Error('Не удалось декодировать изображение'));
+      };
+      img.src = objUrl;
+    });
+  }
+
+  function canvasToJpegBlob(canvas, quality) {
+    return new Promise((resolve, reject) => {
+      canvas.toBlob(b => {
+        if (b) resolve(b);
+        else reject(new Error('Ошибка сжатия JPEG'));
+      }, 'image/jpeg', quality);
+    });
+  }
+
+  async function compressImageForWikimapia(fileOrBlob, maxBytes = null, opts = {}) {
+    const limitBytes = Math.min(1900000, Number(maxBytes || config.maxPhotoBytes) || 1900000);
+    const minSkipBytes = Number(config.minPhotoBytesSkipRecompress) || 650000;
+    const minUpscaleThreshold = Number(config.minPhotoBytesUpscaleThreshold) || 700000;
+    if (!fileOrBlob) throw new Error('Файл изображения не выбран');
+
+    const isJpegInput = /image\/jpe?g/i.test(fileOrBlob.type || '') ||
+      (fileOrBlob.name && /\.jpe?g$/i.test(fileOrBlob.name));
+    if (!opts.forceCompress && isJpegInput && fileOrBlob.size >= minSkipBytes && fileOrBlob.size <= limitBytes) {
+      return {
+        blob: fileOrBlob,
+        size: fileOrBlob.size,
+        width: 0,
+        height: 0,
+        quality: 1,
+        skipped: true
+      };
+    }
+
+    let sourceBitmap = null;
+    let srcW = 0;
+    let srcH = 0;
+
+    if (typeof createImageBitmap === 'function') {
+      try {
+        sourceBitmap = await createImageBitmap(fileOrBlob);
+        srcW = sourceBitmap.width;
+        srcH = sourceBitmap.height;
+      } catch (e) {
+        sourceBitmap = null;
+      }
+    }
+
+    let imgEl = null;
+    if (!sourceBitmap) {
+      imgEl = await loadImageElementFromBlob(fileOrBlob);
+      srcW = imgEl.naturalWidth || imgEl.width;
+      srcH = imgEl.naturalHeight || imgEl.height;
+    }
+
+    if (!srcW || !srcH) {
+      if (sourceBitmap && sourceBitmap.close) sourceBitmap.close();
+      throw new Error('Нулевые размеры изображения');
+    }
+
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+
+    let curW = srcW;
+    let curH = srcH;
+    const MAX_DIM_START = 2560;
+    if (Math.max(curW, curH) > MAX_DIM_START) {
+      const k = MAX_DIM_START / Math.max(curW, curH);
+      curW = Math.max(1, Math.round(curW * k));
+      curH = Math.max(1, Math.round(curH * k));
+    }
+
+    const qualities = [0.95, 0.88, 0.80, 0.72, 0.62, 0.52, 0.42, 0.30];
+    let finalBlob = null;
+    let finalQuality = config.jpegQualityStart;
+
+    try {
+      for (let scalePass = 0; scalePass < 6; scalePass++) {
+        canvas.width = curW;
+        canvas.height = curH;
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, curW, curH);
+        ctx.drawImage(sourceBitmap || imgEl, 0, 0, curW, curH);
+
+        for (let qi = 0; qi < qualities.length; qi++) {
+          const q = Math.max(config.jpegQualityMin, Math.min(config.jpegQualityStart, qualities[qi]));
+          const candidate = await canvasToJpegBlob(canvas, q);
+          finalBlob = candidate;
+          finalQuality = q;
+          if (candidate.size <= limitBytes) {
+            // Защита от ошибки фотосервера minFileSize: если файл получился < 700 КБ, пробуем апскейл до 2x (в пределах 4096×4096) с q=0.95
+            if (scalePass === 0 && candidate.size < minUpscaleThreshold && Math.max(curW, curH) < 4096) {
+              const upScale = Math.min(2, 4096 / Math.max(curW, curH));
+              if (upScale > 1.05) {
+                const upW = Math.min(4096, Math.round(curW * upScale));
+                const upH = Math.min(4096, Math.round(curH * upScale));
+                canvas.width = upW;
+                canvas.height = upH;
+                ctx.imageSmoothingEnabled = true;
+                ctx.imageSmoothingQuality = 'high';
+                ctx.fillStyle = '#ffffff';
+                ctx.fillRect(0, 0, upW, upH);
+                ctx.drawImage(sourceBitmap || imgEl, 0, 0, upW, upH);
+
+                let upBest = null;
+                for (const upQ of [0.95, 0.90, 0.84]) {
+                  const upCand = await canvasToJpegBlob(canvas, upQ);
+                  if (upCand.size <= limitBytes) {
+                    upBest = { blob: upCand, size: upCand.size, width: upW, height: upH, quality: upQ, upscaled: true };
+                    break;
+                  }
+                }
+                if (upBest && upBest.size > candidate.size) {
+                  return upBest;
+                }
+              }
+            }
+            return {
+              blob: candidate,
+              size: candidate.size,
+              width: curW,
+              height: curH,
+              quality: q
+            };
+          }
+        }
+
+        // Не уложились даже на quality 0.30 — уменьшаем разрешение
+        const shrinkFactor = Math.min(0.80, Math.max(0.45, Math.sqrt((limitBytes * 0.90) / Math.max(1, finalBlob.size))));
+        curW = Math.max(160, Math.round(curW * shrinkFactor));
+        curH = Math.max(160, Math.round(curH * shrinkFactor));
+      }
+    } finally {
+      if (sourceBitmap && sourceBitmap.close) sourceBitmap.close();
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+
+    if (!finalBlob || finalBlob.size > limitBytes) {
+      throw new Error(`Не удалось сжать изображение до <= ${limitBytes} байт`);
+    }
+    return {
+      blob: finalBlob,
+      size: finalBlob.size,
+      width: curW,
+      height: curH,
+      quality: finalQuality
+    };
+  }
+
+  function normalizePhotoUrl(u) {
+    if (!u || typeof u !== 'string') return '';
+    const trimmed = u.trim();
+    if (!trimmed) return '';
+    if (trimmed.startsWith('/')) {
+      return `${config.photosOrigin || 'https://photos.wikimapia.org'}${trimmed}`;
+    }
+    return trimmed.replace(/^http:\/\//i, 'https://');
+  }
+
+  function normalizePhotoResponseList(arr) {
+    const urlFields = ['big_url', 'thumbnail_url', 'thumbnailRetina_url', '960_url', '1280_url', 'large_url', 'url'];
+    return arr.map(item => {
+      if (!item || typeof item !== 'object') return item;
+      const copy = { ...item };
+      for (const f of urlFields) {
+        if (copy[f]) copy[f] = normalizePhotoUrl(copy[f]);
+      }
+      return copy;
+    });
+  }
+
+  function parsePhotoUploadResponse(res) {
+    const raw = typeof res.rawText === 'string' ? res.rawText.trim() : '';
+    if (!raw) {
+      if (res.status === 403) {
+        const err = new Error('Сессия не авторизована (HTTP 403). Пожалуйста, войдите в Wikimapia заново.');
+        err.authError = true;
+        throw err;
+      }
+      const emptyErr = new Error(`Фотосервер вернул пустой ответ (HTTP ${res.status})`);
+      emptyErr.emptyBody = true;
+      throw emptyErr;
+    }
+
+    const data = safeParseJson(raw);
+    if (!data) {
+      if (res.status === 403) {
+        const err = new Error('Сессия не авторизована (HTTP 403). Пожалуйста, войдите в Wikimapia заново.');
+        err.authError = true;
+        throw err;
+      }
+      throw new Error(`Некорректный ответ сервера фото (HTTP ${res.status}): ${raw.slice(0, 200)}`);
+    }
+
+    if (!Array.isArray(data) && Number(data.code) === 403) {
+      const err = new Error('Сессия не авторизована (code 403). Пожалуйста, войдите в Wikimapia заново.');
+      err.authError = true;
+      throw err;
+    }
+
+    if (!Array.isArray(data) && data.debug && data.debug.code) {
+      const msg = data.debug.message || `Ошибка фотосервера (${data.debug.code})`;
+      const err = new Error(msg);
+      if (Number(data.debug.code) === 403 || /auth|login|denied/i.test(msg)) err.authError = true;
+      throw err;
+    }
+
+    const items = Array.isArray(data)
+      ? data
+      : (Array.isArray(data.photos) ? data.photos : (data.id ? [data] : null));
+
+    if (Array.isArray(items) && items.length > 0) {
+      const first = items[0];
+      if (first && Number(first.id) === 0 && Number(first.error) === 4) {
+        const boundaryErr = new Error('Ошибка multipart/boundary: сервер не увидел файл (error 4)');
+        boundaryErr.boundaryError = true;
+        throw boundaryErr;
+      }
+      if (first && first.error) {
+        const codeStr = String(first.error);
+        let msg = `Ошибка загрузки фото (${codeStr})`;
+        if (codeStr === 'photoExists') msg = 'Это фото уже загружено в объект';
+        else if (codeStr === 'minFileSize') msg = 'Файл слишком мал для загрузки (minFileSize)';
+        else if (codeStr === 'maxNumberOfFiles') msg = 'Слишком много загрузок подряд, подождите немного';
+        const err = new Error(msg);
+        err.photoErrorCode = codeStr;
+        throw err;
+      }
+      if (first && Number(first.id) > 0) {
+        return normalizePhotoResponseList(items);
+      }
+    }
+
+    throw new Error(`Неожиданный ответ фотосервера: ${raw.slice(0, 300)}`);
+  }
+
+  function buildMultipartBinaryPayload(fieldName, fileName, mimeType, fileBytes, boundary) {
+    const enc = new TextEncoder();
+    const headBytes = enc.encode(
+      `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="${fieldName}"; filename="${fileName}"\r\n` +
+      `Content-Type: ${mimeType}\r\n\r\n`
+    );
+    const tailBytes = enc.encode(`\r\n--${boundary}--\r\n`);
+    const bodyBytes = new Uint8Array(headBytes.length + fileBytes.length + tailBytes.length);
+    bodyBytes.set(headBytes, 0);
+    bodyBytes.set(fileBytes, headBytes.length);
+    bodyBytes.set(tailBytes, headBytes.length + fileBytes.length);
+    return bodyBytes;
+  }
+
+  async function upload_photo(objectId, fileOrBlob, opts = {}) {
+    if (opts && typeof opts.url === 'string' && opts.url.trim() && !fileOrBlob) {
+      return upload_photo_from_url(objectId, opts.url.trim(), opts);
+    }
+    const id = parseInt(objectId, 10);
+    if (!id || id <= 0) throw new Error('Некорректный object_id для загрузки фото');
+    if (!isAuthenticated()) {
+      const authErr = new Error('Требуется авторизация на Wikimapia (отсутствуют uid/pwh)');
+      authErr.authError = true;
+      throw authErr;
+    }
+
+    const compressed = await compressImageForWikimapia(fileOrBlob, opts.maxBytes, {
+      forceCompress: !opts.skipCompression && !(/image\/jpe?g/i.test(fileOrBlob?.type || '') && fileOrBlob?.size >= config.minPhotoBytesSkipRecompress)
+    });
+
+    if (compressed.blob.size > config.maxPhotoBytes) {
+      throw new Error(`Размер JPEG (${compressed.blob.size} байт) превышает лимит ${config.maxPhotoBytes} байт`);
+    }
+
+    const apiKey = resolveApiKey(opts.apiKey);
+    const uploaderUrlHttps = `${config.photosUrl}?object_id=${encodeURIComponent(id)}`;
+    const uploaderUrlHttp = uploaderUrlHttps.replace(/^https:\/\//i, 'http://');
+    const apiPhotoHttp = apiKey
+      ? `http://api.photos.wikimapia.org/?function=place.addphoto&format=json&key=${encodeURIComponent(apiKey)}&place_id=${encodeURIComponent(id)}`
+      : '';
+    const apiPhotoHttps = apiKey
+      ? `https://api.photos.wikimapia.org/?function=place.addphoto&format=json&key=${encodeURIComponent(apiKey)}&place_id=${encodeURIComponent(id)}`
+      : '';
+
+    const fileBytes = new Uint8Array(await compressed.blob.arrayBuffer());
+    const hasNativeHttp = isCapacitorRuntime();
+
+    if (hasNativeHttp) {
+      await syncNativeCookies(session.uid, session.pwh);
+      const fileBase64 = uint8ToBase64(fileBytes);
+
+      const uploadTargets = [
+        { url: uploaderUrlHttps, field: 'files[]' },
+        ...(apiPhotoHttp ? [{ url: apiPhotoHttp, field: 'files' }, { url: apiPhotoHttp, field: 'files[]' }] : []),
+        ...(apiPhotoHttps ? [{ url: apiPhotoHttps, field: 'files' }] : []),
+        ...(uploaderUrlHttp !== uploaderUrlHttps ? [{ url: uploaderUrlHttp, field: 'files[]' }] : [])
+      ];
+
+      let lastErr = null;
+      for (const tgt of uploadTargets) {
+        // 1) CapacitorHttp dataType: 'formData' с форматом boundary как в native-bridge.ts
+        const tsBoundary = `--${Date.now()}${Math.floor(Math.random() * 1000)}`;
+        try {
+          const resForm = await httpRequest({
+            method: 'POST',
+            url: tgt.url,
+            headers: {
+              'Content-Type': `multipart/form-data; boundary=${tsBoundary}`,
+              'User-Agent': config.userAgent,
+              'Cookie': getCookieHeader()
+            },
+            isBinary: true,
+            capacitorDataType: 'formData',
+            capacitorFormData: [
+              {
+                key: tgt.field,
+                value: fileBase64,
+                type: 'base64File',
+                contentType: 'image/jpeg',
+                fileName: 'photo.jpg'
+              }
+            ],
+            timeoutMs: opts.timeoutMs
+          });
+          return parsePhotoUploadResponse(resForm);
+        } catch (err) {
+          if (err && (err.authError || err.photoErrorCode)) throw err;
+          lastErr = err;
+        }
+
+        // 2) Нативный multipart-буфер через dataType: 'file' (boundary как в WMPhotoUploader.java)
+        const rawBoundary = '------------------------WmModB' + Date.now();
+        const bodyBytes = buildMultipartBinaryPayload(tgt.field, 'photo.jpg', 'image/jpeg', fileBytes, rawBoundary);
+        try {
+          const resRaw = await httpRequest({
+            method: 'POST',
+            url: tgt.url,
+            headers: {
+              'Content-Type': `multipart/form-data; boundary=${rawBoundary}`,
+              'User-Agent': config.userAgent,
+              'Cookie': getCookieHeader()
+            },
+            body: bodyBytes,
+            isBinary: true,
+            capacitorDataType: 'file',
+            timeoutMs: opts.timeoutMs
+          });
+          return parsePhotoUploadResponse(resRaw);
+        } catch (err) {
+          if (err && (err.authError || err.photoErrorCode)) throw err;
+          lastErr = err;
+        }
+      }
+
+      // 3) Фолбэк на нативный fetch (если в сборке включён CapacitorHttp fetch-patch)
+      try {
+        const fd = new FormData();
+        fd.append('files[]', compressed.blob, 'photo.jpg');
+        const ctl = new AbortController();
+        const t = setTimeout(() => ctl.abort(), Number(opts.timeoutMs || config.timeoutMs) || 18000);
+        try {
+          const fetchRes = await fetch(uploaderUrlHttps, {
+            method: 'POST',
+            body: fd,
+            credentials: 'include',
+            signal: ctl.signal
+          });
+          const rawText = await fetchRes.text();
+          pushDebugLog({
+            method: 'POST',
+            url: sanitizeUrlForLog(uploaderUrlHttps),
+            transport: 'fetch(fallback)',
+            status: fetchRes.status,
+            raw: rawText
+          });
+          return parsePhotoUploadResponse({ status: fetchRes.status, ok: fetchRes.ok, rawText });
+        } finally {
+          clearTimeout(t);
+        }
+      } catch (fetchErr) {
+        if (fetchErr && (fetchErr.authError || fetchErr.photoErrorCode)) throw fetchErr;
+      }
+
+      throw lastErr || new Error('Не удалось загрузить фото на сервер');
+    }
+
+    // Обычный браузер (WebView/PWA) с поддержкой прокси Yandex ⇄ CF
+    const browserMode = config.proxyMode || 'auto';
+    if (browserMode === 'direct') {
+      const fd = new FormData();
+      fd.append('files[]', compressed.blob, 'photo.jpg');
+      const res = await httpRequest({
+        method: 'POST',
+        url: uploaderUrlHttps,
+        browserFormData: fd,
+        isBinary: true,
+        credentials: 'include',
+        timeoutMs: opts.timeoutMs,
+        viaProxy: false
+      });
+      return parsePhotoUploadResponse(res);
+    }
+
+    const proxyCandidates = getProxyCandidates(browserMode === 'auto' ? 'proxy' : browserMode);
+    if (!proxyCandidates.length) {
+      throw new Error('Не настроены URL прокси-серверов (Yandex / Cloudflare)');
+    }
+
+    const browserTargets = [
+      { url: uploaderUrlHttps, field: 'files[]' },
+      ...(apiPhotoHttps ? [{ url: apiPhotoHttps, field: 'files' }] : []),
+      ...(apiPhotoHttp ? [{ url: apiPhotoHttp, field: 'files' }] : [])
+    ];
+    const baseTimeout = Math.max(2000, Number(opts.timeoutMs || config.timeoutMs) || DEFAULT_CONFIG.timeoutMs);
+
+    let lastBrowserErr = null;
+    for (let pi = 0; pi < proxyCandidates.length; pi++) {
+      const p = proxyCandidates[pi];
+      const hasNextProxy = pi < proxyCandidates.length - 1;
+      const attemptTimeout = hasNextProxy ? Math.min(baseTimeout, 10000) : baseTimeout;
+
+      for (const tgt of browserTargets) {
+        const fd = new FormData();
+        fd.append(tgt.field, compressed.blob, 'photo.jpg');
+        try {
+          const res = await httpRequest({
+            method: 'POST',
+            url: buildProxiedUrl(p.url, tgt.url),
+            headers: { 'Cookie': getCookieHeader() },
+            browserFormData: fd,
+            isBinary: true,
+            credentials: 'omit',
+            timeoutMs: attemptTimeout,
+            viaProxy: true,
+            proxyId: p.id
+          });
+          if (isProxyFailoverResponse(res)) {
+            const proxyErr = new Error(`Прокси ${p.name} вернул HTTP ${res.status}`);
+            markProxyFailed(p.id, proxyErr.message, proxyCandidates);
+            lastBrowserErr = proxyErr;
+            break; // Прокси недоступен — сразу переходим ко второму прокси
+          }
+          const parsed = parsePhotoUploadResponse(res);
+          markProxySuccess(p.id);
+          return parsed;
+        } catch (err) {
+          lastBrowserErr = err;
+          if (err && (err.authError || err.photoErrorCode)) throw err;
+          if (err && err.isNetworkOrTimeout) {
+            markProxyFailed(p.id, err.message, proxyCandidates);
+            break; // Сетевой сбой / таймаут — переходим ко второму прокси
+          }
+          // Ошибка multipart/пустое тело (например, если прокси повредил бинарный body) — пробуем следующий вариант/прокси
+        }
+      }
+    }
+
+    throw lastBrowserErr || new Error('Не удалось загрузить фото на сервер через прокси');
+  }
+
+  async function upload_photos(objectId, files, onProgress = null, opts = {}) {
+    const list = Array.from(files || []).filter(Boolean);
+    const results = [];
+    const errors = [];
+
+    for (let i = 0; i < list.length; i++) {
+      const file = list[i];
+      if (typeof onProgress === 'function') {
+        onProgress({ index: i, total: list.length, phase: 'uploading', file });
+      }
+      try {
+        const res = await upload_photo(objectId, file, opts);
+        results.push({ file, res });
+        if (typeof onProgress === 'function') {
+          onProgress({ index: i + 1, total: list.length, phase: 'done', file, result: res });
+        }
+      } catch (err) {
+        errors.push({ file, error: err });
+        if (typeof onProgress === 'function') {
+          onProgress({ index: i + 1, total: list.length, phase: 'error', file, error: err });
+        }
+        if (err && (err.authError || opts.stopOnError)) {
+          throw err;
+        }
+      }
+      if (i < list.length - 1) {
+        await new Promise(r => setTimeout(r, 300));
+      }
+    }
+
+    return { uploaded: results, errors, total: list.length };
+  }
+
+  async function upload_photo_from_url(objectId, imageUrl, opts = {}) {
+    const cleanUrl = String(imageUrl || '').trim();
+    if (!/^https?:\/\//i.test(cleanUrl)) {
+      throw new Error('Укажите корректную HTTP/HTTPS ссылку на изображение');
+    }
+
+    let blob = null;
+    if (isCapacitorRuntime()) {
+      const res = await httpRequest({
+        method: 'GET',
+        url: cleanUrl,
+        headers: { 'User-Agent': config.userAgent },
+        responseType: 'arraybuffer',
+        timeoutMs: opts.timeoutMs || 20000
+      });
+      if (!res.ok || !res.rawData) {
+        throw new Error(`Не удалось скачать изображение по ссылке (HTTP ${res.status})`);
+      }
+      const bytes = base64ToUint8(res.rawData);
+      const cType = (res.headers && (res.headers['content-type'] || res.headers['Content-Type'])) || 'image/jpeg';
+      blob = new Blob([bytes], { type: cType.split(';')[0] || 'image/jpeg' });
+    } else {
+      const candidates = [{ url: cleanUrl, viaProxy: false, proxyId: '' }];
+      getProxyCandidates('auto').forEach(p => {
+        candidates.push({ url: buildProxiedUrl(p.url, cleanUrl), viaProxy: true, proxyId: p.id });
+      });
+      candidates.push(
+        { url: `https://corsproxy.io/?url=${encodeURIComponent(cleanUrl)}`, viaProxy: true, proxyId: 'corsproxy' },
+        { url: `https://api.allorigins.win/raw?url=${encodeURIComponent(cleanUrl)}`, viaProxy: true, proxyId: 'allorigins' }
+      );
+      let lastErr = null;
+      for (const cand of candidates) {
+        try {
+          const r = await httpRequest({
+            method: 'GET',
+            url: cand.url,
+            responseType: 'blob',
+            credentials: 'omit',
+            timeoutMs: opts.timeoutMs || 15000,
+            viaProxy: cand.viaProxy,
+            proxyId: cand.proxyId
+          });
+          if (r.ok && r.blob && r.blob.size > 128 && (!r.blob.type || !r.blob.type.includes('text/html'))) {
+            blob = r.blob;
+            break;
+          }
+        } catch (err) {
+          lastErr = err;
+        }
+      }
+      if (!blob) {
+        throw lastErr || new Error('Не удалось скачать изображение по ссылке (возможна блокировка CORS)');
+      }
+    }
+
+    return upload_photo(objectId, blob, opts);
+  }
+
+  // =========================================================================
+  // 3. СОЗДАНИЕ И РЕДАКТИРОВАНИЕ ОБЪЕКТА (place.update)
+  // =========================================================================
+  function formatPolygonLonLat(polygon, closeRing = false) {
+    if (typeof polygon === 'string') return polygon.trim();
+    if (!Array.isArray(polygon) || polygon.length < 3) return '';
+    const coords = [];
+    for (let i = 0; i < polygon.length; i++) {
+      const pt = polygon[i];
+      if (!pt) continue;
+      const lat = Number(Array.isArray(pt) ? pt[0] : pt.lat);
+      const lon = Number(Array.isArray(pt) ? pt[1] : (pt.lon !== undefined ? pt.lon : pt.lng));
+      if (!isFinite(lat) || !isFinite(lon)) continue;
+      const pair = `${lon.toFixed(6)},${lat.toFixed(6)}`;
+      if (coords.length === 0 || coords[coords.length - 1] !== pair) {
+        coords.push(pair);
+      }
+    }
+    if (coords.length > 2 && coords[0] === coords[coords.length - 1]) {
+      coords.pop();
+    }
+    if (coords.length < 3) return '';
+    if (closeRing) {
+      coords.push(coords[0]);
+    }
+    return coords.join(',');
+  }
+
+  function buildMultipartFieldsBody(params, boundary) {
+    let bodyStr = '';
+    for (const [k, v] of params.entries()) {
+      bodyStr +=
+        `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="${k}"\r\n` +
+        `Content-Type: text/plain; charset=UTF-8\r\n\r\n` +
+        `${v}\r\n`;
+    }
+    bodyStr += `--${boundary}--\r\n`;
+    return bodyStr;
+  }
+
+  function formatPointLatLon(point) {
+    if (!point) return '';
+    if (typeof point === 'string') return point.trim();
+    if (Array.isArray(point) && point.length >= 2) {
+      return `${Number(point[0]).toFixed(6)},${Number(point[1]).toFixed(6)}`;
+    }
+    if (typeof point === 'object' && point.lat != null) {
+      const lon = point.lon !== undefined ? point.lon : point.lng;
+      if (lon != null) return `${Number(point.lat).toFixed(6)},${Number(lon).toFixed(6)}`;
+    }
+    return '';
+  }
+
+  function computePlaceUpdateTimeParam(bodyParams) {
+    let sum = 0;
+    for (const [, val] of bodyParams.entries()) {
+      const str = String(val || '');
+      if (str.length >= 8) {
+        sum += str.charCodeAt(4) + str.charCodeAt(2);
+      }
+    }
+    return `${Date.now()}.${sum}`;
+  }
+
+  async function update_place(placeData, opts = {}) {
+    if (!isAuthenticated()) {
+      const authErr = new Error('Требуется авторизация на Wikimapia (отсутствуют uid/pwh)');
+      authErr.authError = true;
+      throw authErr;
+    }
+    if (!placeData || typeof placeData !== 'object') throw new Error('Не переданы данные объекта');
+
+    const placeId = placeData.place_id != null ? Number(placeData.place_id) : 0;
+    const isEdit = placeId > 0;
+    const parentId = placeData.parent_id != null ? Number(placeData.parent_id) : 0;
+    const title = String(placeData.title || '').trim();
+    const polygonStr = formatPolygonLonLat(placeData.polygon);
+    const pointStr = formatPointLatLon(placeData.point);
+
+    if (!isEdit && parentId > 0 && !title) {
+      throw new Error(UPDATE_PLACE_CODES[15]);
+    }
+    if (!isEdit && !title) {
+      throw new Error('Укажите название объекта (title)');
+    }
+    if (!isEdit && !polygonStr && !pointStr && !(parentId > 0)) {
+      throw new Error('Укажите контур (минимум 3 точки), точку (point) или родительское здание (parent_id)');
+    }
+
+    const language = String(placeData.language || config.defaultLanguage || 'ru').trim();
+    const apiKey = resolveApiKey(opts.apiKey);
+    if (!apiKey) throw new Error('Не указан API-ключ Wikimapia');
+
+    const bodyParams = new URLSearchParams();
+    bodyParams.set('format', 'json');
+    bodyParams.set('key', apiKey);
+    bodyParams.set('language', language);
+    bodyParams.set('place_id', String(isEdit ? placeId : 0));
+
+    if (polygonStr) {
+      bodyParams.set('polygon', polygonStr);
+    } else if (pointStr) {
+      bodyParams.set('point', pointStr);
+    }
+    if (parentId > 0) {
+      bodyParams.set('parent_id', String(parentId));
+    }
+
+    if (title) bodyParams.set('title', title);
+    if (placeData.description !== undefined && placeData.description !== null) {
+      bodyParams.set('description', String(placeData.description));
+    }
+
+    if (placeData.is_building !== undefined) {
+      const isBld = (placeData.is_building === 1 || placeData.is_building === '1' || placeData.is_building === true);
+      bodyParams.set('is_building', isBld ? '1' : '0');
+    }
+
+    if (placeData.wikipedia) {
+      bodyParams.set('wikipedia', String(placeData.wikipedia).trim());
+    }
+    if (placeData.street_id !== undefined && placeData.street_id !== '' && placeData.street_id !== null) {
+      bodyParams.set('street_id', String(placeData.street_id));
+    }
+    if (placeData.street_name !== undefined && placeData.street_name !== null && String(placeData.street_name).trim() !== '') {
+      bodyParams.set('street_name', String(placeData.street_name).trim());
+    }
+    if (placeData.building_number !== undefined && placeData.building_number !== null && String(placeData.building_number).trim() !== '') {
+      bodyParams.set('building_number', String(placeData.building_number).trim());
+    }
+
+    const rawTags = placeData.tags_ids !== undefined ? placeData.tags_ids : placeData.categories;
+    if (rawTags !== undefined && rawTags !== null) {
+      const tagIds = (Array.isArray(rawTags) ? rawTags : String(rawTags).split(','))
+        .map(v => (typeof v === 'object' && v ? (v.id ?? v.tag_id) : v))
+        .map(v => parseInt(String(v || '').trim(), 10))
+        .filter(n => isFinite(n) && n > 0);
+      const uniqueIds = Array.from(new Set(tagIds));
+      if (uniqueIds.length) {
+        bodyParams.set('tags_ids', uniqueIds.join(','));
+      } else if (isEdit) {
+        bodyParams.set('tags_ids', '');
+      }
+    }
+
+    if (Array.isArray(placeData.photo_actions) && placeData.photo_actions.length > 0) {
+      placeData.photo_actions.forEach((act, idx) => {
+        if (!act || act.photo_id == null) return;
+        const actionVal = (Number(act.action) === 0 || act.action === '0' || act.action === 'restore') ? '0' : '1';
+        bodyParams.set(`photo_actions[${idx}][action]`, actionVal);
+        bodyParams.set(`photo_actions[${idx}][photo_id]`, String(act.photo_id));
+      });
+    }
+
+    const buildParamsForPolygon = (polyOverride) => {
+      const p = new URLSearchParams(bodyParams.toString());
+      if (polyOverride === null) {
+        p.delete('polygon');
+      } else if (typeof polyOverride === 'string' && polyOverride) {
+        p.set('polygon', polyOverride);
+      }
+      p.set('time', computePlaceUpdateTimeParam(p));
+      return p;
+    };
+
+    const parseUpdatePlaceResponse = (res) => {
+      const data = safeParseJson(res.rawText);
+      if (!data) {
+        throw new Error(`Некорректный ответ (HTTP ${res.status}): ${res.rawText.slice(0, 200)}`);
+      }
+      if (data.debug && data.debug.code) {
+        const msg = data.debug.message || `Ошибка API (${data.debug.code})`;
+        const err = new Error(msg);
+        if (Number(data.debug.code) === 403 || /auth|login|permission/i.test(msg)) err.authError = true;
+        throw err;
+      }
+      if (data.error) {
+        throw new Error(typeof data.error === 'string' ? data.error : JSON.stringify(data.error));
+      }
+
+      const respCode = data.code != null ? Number(data.code) : null;
+      if (respCode !== null && respCode !== 20) {
+        const codeMsg = UPDATE_PLACE_CODES[respCode] || data.message || `Ошибка сохранения (код ${respCode})`;
+        const err = new Error(codeMsg);
+        err.updateCode = respCode;
+        if (respCode === 24 || respCode === 403) err.authError = true;
+        throw err;
+      }
+
+      const objectId = Number(
+        (data.action && data.action.objectId) ||
+        data.id ||
+        (data.place && data.place.id) ||
+        (data.object && data.object.id) ||
+        (isEdit ? placeId : 0)
+      );
+
+      if (respCode === 20 || objectId > 0) {
+        if (objectId > 0 && WM.api && typeof WM.api.invalidatePlace === 'function') {
+          WM.api.invalidatePlace(objectId);
+        }
+        return {
+          id: objectId,
+          code: respCode || 20,
+          message: UPDATE_PLACE_CODES[20],
+          raw: data
+        };
+      }
+
+      throw new Error(`Неожиданный ответ place.update: ${res.rawText.slice(0, 300)}`);
+    };
+
+    const preferredBase = config.preferHttpForWrite ? config.httpApiUrl : config.apiUrl;
+    const bases = buildApiUrlCandidates(preferredBase);
+    const hasNativeHttp = isCapacitorRuntime();
+
+    const closedPolyStr = polygonStr ? formatPolygonLonLat(placeData.polygon, true) : '';
+    const variants = [{ poly: undefined, mode: 'urlencoded' }];
+    if (hasNativeHttp) {
+      variants.push({ poly: undefined, mode: 'multipart' });
+      variants.push({ poly: undefined, mode: 'urlencoded-text' });
+    }
+    if (closedPolyStr && closedPolyStr !== polygonStr) {
+      variants.push({ poly: closedPolyStr, mode: 'urlencoded' });
+      if (hasNativeHttp) variants.push({ poly: closedPolyStr, mode: 'multipart' });
+    }
+    if (isEdit && polygonStr && !placeData.polygonModified) {
+      variants.push({ poly: null, mode: 'urlencoded' });
+      if (hasNativeHttp) variants.push({ poly: null, mode: 'multipart' });
+    }
+
+    let lastErr = null;
+    for (const base of bases) {
+      const url = `${base}?function=place.update&format=json&key=${encodeURIComponent(apiKey)}`;
+      for (const variant of variants) {
+        const curParams = buildParamsForPolygon(variant.poly);
+        try {
+          let headers = {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'User-Agent': config.userAgent,
+            'Cookie': getCookieHeader()
+          };
+          let body = curParams.toString();
+          let capacitorDataType = variant.mode === 'urlencoded-text' ? 'text' : null;
+
+          if (variant.mode === 'multipart') {
+            const boundary = '----WMPlaceBoundary' + Date.now().toString(16) + Math.random().toString(16).slice(2);
+            headers['Content-Type'] = `multipart/form-data; boundary=${boundary}`;
+            body = buildMultipartFieldsBody(curParams, boundary);
+            capacitorDataType = null;
+          }
+
+          const res = await requestWithWmTransport({
+            method: 'POST',
+            url,
+            headers,
+            body,
+            capacitorDataType,
+            timeoutMs: opts.timeoutMs
+          });
+          return parseUpdatePlaceResponse(res);
+        } catch (err) {
+          lastErr = err;
+          if (err.authError) throw err;
+          // Если это не ошибка полигона/проверки и не сбой парсинга POST-тела — не повторяем другие варианты формата
+          if (err.updateCode != null && err.updateCode !== 6 && err.updateCode !== 5) {
+            throw err;
+          }
+        }
+      }
+      if (lastErr && lastErr.updateCode != null) {
+        throw lastErr;
+      }
+    }
+
+    throw lastErr || new Error('Не удалось сохранить объект на Wikimapia');
+  }
+
+  function create_place(placeData, opts = {}) {
+    return update_place({ ...(placeData || {}), place_id: 0 }, opts);
+  }
+
+  function edit_place(placeId, placeData, opts = {}) {
+    const id = parseInt(placeId, 10);
+    if (!id || id <= 0) {
+      return Promise.reject(new Error('Некорректный ID объекта для редактирования'));
+    }
+    return update_place({ ...(placeData || {}), place_id: id }, opts);
+  }
+
+  // =========================================================================
+  // 4. ДОБАВЛЕНИЕ КОММЕНТАРИЯ К ОБЪЕКТУ (place.addcomment)
+  // =========================================================================
+  async function add_comment(objectId, message, language = null, opts = {}) {
+    const id = parseInt(objectId, 10);
+    if (!id || id <= 0) throw new Error('Некорректный ID объекта');
+    const msgText = String(message || '').trim();
+    if (!msgText) throw new Error('Текст комментария не может быть пустым');
+    if (!isAuthenticated()) {
+      const authErr = new Error('Требуется авторизация на Wikimapia (отсутствуют uid/pwh)');
+      authErr.authError = true;
+      throw authErr;
+    }
+
+    const apiKey = resolveApiKey(opts.apiKey);
+    if (!apiKey) throw new Error('Не указан API-ключ Wikimapia');
+    const lang = String(language || config.defaultLanguage || 'ru').trim();
+
+    const guestName = String((opts && (opts.guest_name || opts.guestName)) || '').trim();
+    const boundary = '----WMCommentBoundary' + Date.now().toString(16) + Math.random().toString(16).slice(2);
+    let bodyStr =
+      `--${boundary}\r\n` +
+      `Content-Disposition: form-data; name="message"\r\n` +
+      `Content-Type: text/plain; charset=UTF-8\r\n\r\n` +
+      `${msgText}\r\n`;
+    if (guestName) {
+      bodyStr +=
+        `--${boundary}\r\n` +
+        `Content-Disposition: form-data; name="guest_name"\r\n` +
+        `Content-Type: text/plain; charset=UTF-8\r\n\r\n` +
+        `${guestName}\r\n`;
+    }
+    bodyStr += `--${boundary}--\r\n`;
+
+    const preferredBase = config.preferHttpForWrite ? config.httpApiUrl : config.apiUrl;
+    const bases = buildApiUrlCandidates(preferredBase);
+    let lastErr = null;
+
+    for (const base of bases) {
+      const url = `${base}?function=place.addcomment&format=json&key=${encodeURIComponent(apiKey)}&language=${encodeURIComponent(lang)}&place_id=${encodeURIComponent(id)}`;
+      try {
+        const res = await requestWithWmTransport({
+          method: 'POST',
+          url,
+          headers: {
+            'Content-Type': `multipart/form-data; boundary=${boundary}`,
+            'User-Agent': config.userAgent,
+            'Cookie': getCookieHeader()
+          },
+          body: bodyStr,
+          timeoutMs: opts.timeoutMs
+        });
+
+        const data = safeParseJson(res.rawText);
+        if (!data) {
+          throw new Error(`Некорректный ответ сервера (HTTP ${res.status}): ${res.rawText.slice(0, 200)}`);
+        }
+        const codeNum = data.code != null ? Number(data.code) : null;
+        if (codeNum === 1 || data.message === 'OK') {
+          if (data.comment && typeof data.comment === 'object') {
+            const c = { ...data.comment };
+            if (c.user_photo && typeof c.user_photo === 'string' && c.user_photo.startsWith('/')) {
+              c.user_photo = normalizePhotoUrl(c.user_photo);
+            }
+            data.comment = c;
+          }
+          if (WM.api && typeof WM.api.invalidatePlace === 'function') {
+            WM.api.invalidatePlace(id);
+          }
+          return data;
+        }
+        if (codeNum === 4) {
+          throw new Error('Достигнут лимит комментариев. Попробуйте позже.');
+        }
+        const errText = (data.debug && data.debug.message) || data.message || res.rawText;
+        const err = new Error(`Не удалось добавить комментарий: ${errText}`);
+        if (
+          codeNum === 403 ||
+          (data.debug && (Number(data.debug.code) === 403 || Number(data.debug.code) === 2901))
+        ) {
+          err.authError = true;
+        }
+        throw err;
+      } catch (err) {
+        lastErr = err;
+        if (err.authError) throw err;
+      }
+    }
+
+    throw lastErr || new Error('Не удалось отправить комментарий');
+  }
+
+  // TODO: Редактирование комментариев отсутствует в официальном мобильном API Wikimapia.
+  // При появлении подтверждённого веб-эндпоинта wikimapia.org реализовать запрос здесь.
+  async function edit_comment(objectId, commentId, message, opts = {}) {
+    throw new Error('Редактирование комментариев не поддерживается API мобильного клиента Wikimapia');
+  }
+
+  // =========================================================================
+  // ПРИМЕР ПОШАГОВОГО ИСПОЛЬЗОВАНИЯ ВСЕХ МЕТОДОВ
+  // =========================================================================
+  async function runWorkflowExample({ username, password, placeData, commentText, photoFile }) {
+    // Шаг 1: Авторизация и получение uid / pwh
+    await login(username, password);
+
+    // Шаг 2: Создание объекта (или передача готового ID через placeData.existingId)
+    let objectId = placeData && placeData.existingId ? Number(placeData.existingId) : 0;
+    if (!objectId) {
+      const created = await create_place(placeData);
+      objectId = created.id;
+    }
+
+    // Шаг 3: Добавление комментария к объекту
+    let commentResult = null;
+    if (commentText) {
+      commentResult = await add_comment(objectId, commentText, placeData?.language || config.defaultLanguage);
+    }
+
+    // Шаг 4: Сжатие и загрузка фотографии к объекту
+    let photoResult = null;
+    if (photoFile) {
+      photoResult = await upload_photo(objectId, photoFile);
+    }
+
+    return { objectId, commentResult, photoResult };
+  }
+
+  // =========================================================================
+  // UI МОДАЛЬНЫХ ОКОН: АВТОРИЗАЦИЯ, НАСТРОЙКИ И ЖУРНАЛ
+  // =========================================================================
+  let pendingLoginSuccess = null;
+
+  function openLoginModal(onSuccess = null) {
+    pendingLoginSuccess = typeof onSuccess === 'function' ? onSuccess : null;
+    const modal = $('modal-wm-login');
+    if (!modal) return;
+
+    const errEl = $('wm-login-error');
+    if (errEl) {
+      errEl.hidden = true;
+      errEl.textContent = '';
+    }
+    if ($('wm-login-username')) $('wm-login-username').value = session.username || '';
+    if ($('wm-login-password')) $('wm-login-password').value = '';
+    if ($('wm-login-uid-manual')) $('wm-login-uid-manual').value = session.uid || '';
+    if ($('wm-login-pwh-manual')) $('wm-login-pwh-manual').value = session.pwh || '';
+
+    modal.classList.add('open');
+    if (WM.ui && WM.ui.pushHistoryState) WM.ui.pushHistoryState('wmLogin');
+    setTimeout(() => {
+      const inp = $('wm-login-username');
+      if (inp) inp.focus();
+    }, 80);
+  }
+
+  function closeLoginModal(syncHistory = true) {
+    const modal = $('modal-wm-login');
+    const wasOpen = !!(modal && modal.classList.contains('open'));
+    if (modal) modal.classList.remove('open');
+    pendingLoginSuccess = null;
+    if (syncHistory && wasOpen && WM.ui && WM.ui.clearHistoryState) {
+      WM.ui.clearHistoryState('wmLogin');
+    }
+  }
+
+  function renderDebugLogsList() {
+    const pre = $('wm-write-log-content');
+    if (!pre) return;
+    if (!debugLogs.length) {
+      pre.textContent = 'Запросы на запись ещё не выполнялись.';
+      return;
+    }
+    pre.textContent = debugLogs.map(entry => (
+      `[${entry.ts}] ${entry.method} ${entry.url}\n` +
+      `Transport: ${entry.transport} | HTTP: ${entry.status ?? '--'}` +
+      (entry.error ? ` | Error: ${entry.error}` : '') +
+      `\nResponse: ${entry.raw || '(empty)'}\n` +
+      '----------------------------------------'
+    )).join('\n');
+  }
+
+  function openLogModal() {
+    const modal = $('modal-wm-write-log');
+    if (!modal) return;
+    renderDebugLogsList();
+    modal.classList.add('open');
+    if (WM.ui && WM.ui.pushHistoryState) WM.ui.pushHistoryState('wmWriteLog');
+  }
+
+  function closeLogModal(syncHistory = true) {
+    const modal = $('modal-wm-write-log');
+    const wasOpen = !!(modal && modal.classList.contains('open'));
+    if (modal) modal.classList.remove('open');
+    if (syncHistory && wasOpen && WM.ui && WM.ui.clearHistoryState) {
+      WM.ui.clearHistoryState('wmWriteLog');
+    }
+  }
+
+  function updateSettingsAccountUI() {
+    const statusEl = $('wm-account-status');
+    const btnLogin = $('btn-wm-account-login');
+    const btnLogout = $('btn-wm-account-logout');
+    if (statusEl) {
+      if (isAuthenticated()) {
+        statusEl.textContent = `✅ Вы вошли: ${session.username || 'Пользователь'} (uid: ${session.uid})`;
+        statusEl.style.color = '#16a34a';
+      } else {
+        statusEl.textContent = '⚪ Вы не авторизованы в аккаунте Wikimapia';
+        statusEl.style.color = 'var(--text-muted)';
+      }
+    }
+    if (btnLogin) btnLogin.textContent = isAuthenticated() ? '🔄 Сменить аккаунт' : '🔐 Войти в Wikimapia';
+    if (btnLogout) btnLogout.hidden = !isAuthenticated();
+  }
+
+  function updateProxyStatusUI() {
+    const elStatus = $('wm-write-proxy-status');
+    if (!elStatus) return;
+    const mode = config.proxyMode || 'auto';
+    const hasNative = isCapacitorRuntime();
+    if (mode === 'direct') {
+      elStatus.textContent = '📡 Прокси: отключён (только напрямую)';
+      return;
+    }
+    if (mode === 'auto' && hasNative) {
+      elStatus.textContent = '📱 APK-режим: напрямую (резерв: Yandex ⇄ CF)';
+      return;
+    }
+    const candidates = getProxyCandidates(mode === 'auto' ? 'proxy' : mode);
+    const active = candidates[0];
+    const now = Date.now();
+    const cfBlocked = proxyHealth.failedAt.cf && (now - proxyHealth.failedAt.cf < PROXY_FAIL_COOLDOWN_MS);
+    const yandexBlocked = proxyHealth.failedAt.yandex && (now - proxyHealth.failedAt.yandex < PROXY_FAIL_COOLDOWN_MS);
+
+    let note = active ? `🌐 Прокси: ${active.name}` : '⚠️ Прокси не настроен';
+    if (mode === 'auto' || mode === 'proxy') {
+      if (cfBlocked && !yandexBlocked) note += ' (CF недоступен — переключено на Yandex)';
+      else if (yandexBlocked && !cfBlocked) note += ' (Yandex недоступен — переключено на CF)';
+      else if (cfBlocked && yandexBlocked) note += ' (сбой обоих прокси, повтор по кругу)';
+      else note += ' (автопереключение Yandex ⇄ CF)';
+    }
+    elStatus.textContent = note;
+  }
+
+  function syncSettingsConfigInputs() {
+    if ($('wm-write-cfg-apikey')) $('wm-write-cfg-apikey').value = config.apiKey || '';
+    if ($('wm-write-cfg-apiurl')) $('wm-write-cfg-apiurl').value = config.apiUrl || DEFAULT_CONFIG.apiUrl;
+    if ($('wm-write-cfg-photosurl')) $('wm-write-cfg-photosurl').value = config.photosUrl || DEFAULT_CONFIG.photosUrl;
+    if ($('wm-write-cfg-proxymode')) $('wm-write-cfg-proxymode').value = config.proxyMode || 'auto';
+    if ($('wm-write-cfg-yandexproxy')) $('wm-write-cfg-yandexproxy').value = config.yandexProxyUrl || DEFAULT_YANDEX_PROXY;
+    if ($('wm-write-cfg-cfproxy')) $('wm-write-cfg-cfproxy').value = config.cfProxyUrl || DEFAULT_CF_PROXY;
+    if ($('wm-write-cfg-timeout')) $('wm-write-cfg-timeout').value = String(config.timeoutMs || DEFAULT_CONFIG.timeoutMs);
+    if ($('wm-write-cfg-lang')) $('wm-write-cfg-lang').value = config.defaultLanguage || 'ru';
+    updateSettingsAccountUI();
+    updateProxyStatusUI();
+  }
+
+  function initUI() {
+    const modal = $('modal-wm-login');
+    if (modal && !modal._wired) {
+      modal._wired = true;
+
+      $('wm-login-x')?.addEventListener('click', () => closeLoginModal(true));
+      $('wm-login-cancel')?.addEventListener('click', () => closeLoginModal(true));
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) closeLoginModal(true);
+      });
+
+      $('btn-wm-login-eye')?.addEventListener('click', () => {
+        const inp = $('wm-login-password');
+        if (inp) inp.type = inp.type === 'password' ? 'text' : 'password';
+      });
+
+      const submitLogin = async () => {
+        const u = $('wm-login-username')?.value.trim() || '';
+        const p = $('wm-login-password')?.value || '';
+        const btn = $('wm-login-submit');
+        const cancelBtn = $('wm-login-cancel');
+        const manualBtn = $('wm-login-manual-save');
+        const errEl = $('wm-login-error');
+        if (errEl) errEl.hidden = true;
+
+        let busyEl = $('wm-login-busy-status');
+        if (!busyEl && errEl && errEl.parentNode) {
+          busyEl = document.createElement('div');
+          busyEl.id = 'wm-login-busy-status';
+          busyEl.className = 'wm-upload-status is-busy';
+          busyEl.hidden = true;
+          errEl.parentNode.insertBefore(busyEl, errEl);
+        }
+
+        if (!u || !p) {
+          if (errEl) {
+            errEl.textContent = 'Введите логин и пароль';
+            errEl.hidden = false;
+          }
+          return;
+        }
+
+        const startedAt = Date.now();
+        let timerId = 0;
+        const paintLoginBusy = () => {
+          const sec = Math.floor((Date.now() - startedAt) / 1000);
+          if (busyEl) {
+            busyEl.hidden = false;
+            busyEl.innerHTML = `<span class="wm-inline-spinner"></span><span>Авторизация на сервере Wikimapia…${sec > 0 ? ` (${sec} с)` : ''}</span>`;
+          }
+        };
+
+        if (btn) {
+          btn.disabled = true;
+          btn.classList.add('is-busy');
+          btn.innerHTML = '<span class="wm-inline-spinner"></span><span>Вход…</span>';
+        }
+        if (cancelBtn) cancelBtn.disabled = true;
+        if (manualBtn) manualBtn.disabled = true;
+        paintLoginBusy();
+        timerId = setInterval(paintLoginBusy, 1000);
+
+        try {
+          await login(u, p);
+          clearInterval(timerId);
+          timerId = 0;
+          if (busyEl) busyEl.hidden = true;
+          const cb = pendingLoginSuccess;
+          closeLoginModal(true);
+          if (WM.ui && WM.ui.showToast) WM.ui.showToast(`✅ Вы вошли в Wikimapia как ${session.username}`);
+          if (cb) cb(getSession());
+        } catch (err) {
+          clearInterval(timerId);
+          timerId = 0;
+          if (busyEl) busyEl.hidden = true;
+          if (errEl) {
+            errEl.textContent = err && err.message ? err.message : 'Ошибка авторизации';
+            errEl.hidden = false;
+          }
+        } finally {
+          if (timerId) clearInterval(timerId);
+          if (busyEl) busyEl.hidden = true;
+          if (btn) {
+            btn.disabled = false;
+            btn.classList.remove('is-busy');
+            btn.textContent = '🔐 Войти';
+          }
+          if (cancelBtn) cancelBtn.disabled = false;
+          if (manualBtn) manualBtn.disabled = false;
+        }
+      };
+
+      $('wm-login-submit')?.addEventListener('click', submitLogin);
+      $('wm-login-password')?.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          submitLogin();
+        }
+      });
+
+      $('wm-login-manual-save')?.addEventListener('click', () => {
+        const uid = $('wm-login-uid-manual')?.value.trim() || '';
+        const pwh = $('wm-login-pwh-manual')?.value.trim() || '';
+        const user = $('wm-login-username')?.value.trim() || '';
+        const errEl = $('wm-login-error');
+        if (!uid || !pwh) {
+          if (errEl) {
+            errEl.textContent = 'Укажите оба значения: uid и pwh';
+            errEl.hidden = false;
+          }
+          return;
+        }
+        setSession({ uid, pwh, username: user || `uid:${uid}` });
+        const cb = pendingLoginSuccess;
+        closeLoginModal(true);
+        if (WM.ui && WM.ui.showToast) WM.ui.showToast('✅ Сессионные куки uid/pwh сохранены');
+        if (cb) cb(getSession());
+      });
+
+      $('wm-login-open-logs')?.addEventListener('click', openLogModal);
+    }
+
+    const logModal = $('modal-wm-write-log');
+    if (logModal && !logModal._wired) {
+      logModal._wired = true;
+      $('wm-write-log-x')?.addEventListener('click', () => closeLogModal(true));
+      $('wm-write-log-close')?.addEventListener('click', () => closeLogModal(true));
+      logModal.addEventListener('click', (e) => {
+        if (e.target === logModal) closeLogModal(true);
+      });
+      $('wm-write-log-clear')?.addEventListener('click', () => {
+        debugLogs.length = 0;
+        renderDebugLogsList();
+      });
+    }
+
+    // Привязка элементов настроек в #spoiler-wm-account
+    const spoilerAcc = $('spoiler-wm-account');
+    if (spoilerAcc && !spoilerAcc._wired) {
+      spoilerAcc._wired = true;
+      $('btn-wm-account-login')?.addEventListener('click', () => openLoginModal());
+      $('btn-wm-account-logout')?.addEventListener('click', () => {
+        clearSession();
+        if (WM.ui && WM.ui.showToast) WM.ui.showToast('🚪 Вы вышли из аккаунта Wikimapia');
+      });
+      $('btn-wm-account-logs')?.addEventListener('click', openLogModal);
+      $('btn-wm-write-cfg-save')?.addEventListener('click', () => {
+        setConfig({
+          apiKey: $('wm-write-cfg-apikey')?.value.trim() || '',
+          apiUrl: $('wm-write-cfg-apiurl')?.value.trim() || DEFAULT_CONFIG.apiUrl,
+          photosUrl: $('wm-write-cfg-photosurl')?.value.trim() || DEFAULT_CONFIG.photosUrl,
+          proxyMode: $('wm-write-cfg-proxymode')?.value || 'auto',
+          yandexProxyUrl: $('wm-write-cfg-yandexproxy')?.value.trim() || DEFAULT_YANDEX_PROXY,
+          cfProxyUrl: $('wm-write-cfg-cfproxy')?.value.trim() || DEFAULT_CF_PROXY,
+          timeoutMs: Math.max(3000, parseInt($('wm-write-cfg-timeout')?.value, 10) || DEFAULT_CONFIG.timeoutMs),
+          defaultLanguage: $('wm-write-cfg-lang')?.value.trim() || 'ru'
+        });
+        resetProxyHealth();
+        if (WM.ui && WM.ui.showToast) WM.ui.showToast('💾 Настройки клиента записи сохранены');
+      });
+      $('btn-wm-write-cfg-reset')?.addEventListener('click', () => {
+        resetConfig();
+        resetProxyHealth();
+        syncSettingsConfigInputs();
+        if (WM.ui && WM.ui.showToast) WM.ui.showToast('↺ Настройки сброшены');
+      });
+    }
+
+    syncSettingsConfigInputs();
+  }
+
+  function setConfig(patch) {
+    if (!patch || typeof patch !== 'object') return getConfig();
+    config = { ...config, ...patch };
+    saveConfig();
+    return getConfig();
+  }
+
+  function resetConfig() {
+    config = { ...DEFAULT_CONFIG };
+    saveConfig();
+    return getConfig();
+  }
+
+  function getConfig() {
+    return { ...config };
+  }
+
+  loadConfig();
+  loadProxyHealth();
+  loadSession();
+  if (session.uid && session.pwh) {
+    syncNativeCookies(session.uid, session.pwh);
+  }
+
+  WM.wmWrite = {
+    UPDATE_PLACE_CODES,
+    getConfig,
+    setConfig,
+    resetConfig,
+    getSession,
+    setSession,
+    clearSession,
+    isAuthenticated,
+    getDebugLogs: () => [...debugLogs],
+    clearDebugLogs: () => { debugLogs.length = 0; },
+
+    login,
+    upload_photo,
+    uploadPhoto: upload_photo,
+    upload_photos,
+    uploadPhotos: upload_photos,
+    upload_photo_from_url,
+    uploadPhotoFromUrl: upload_photo_from_url,
+    update_place,
+    updatePlace: update_place,
+    create_place,
+    createPlace: create_place,
+    edit_place,
+    editPlace: edit_place,
+    add_comment,
+    addComment: add_comment,
+    edit_comment,
+    editComment: edit_comment,
+    compressImageForWikimapia,
+    runWorkflowExample,
+
+    openLoginModal,
+    closeLoginModal,
+    openLogModal,
+    closeLogModal,
+    syncSettingsConfigInputs,
+    getProxyStatus: () => ({
+      mode: config.proxyMode || 'auto',
+      preferred: proxyHealth.preferred,
+      failedAt: { ...proxyHealth.failedAt },
+      lastUsed: proxyHealth.lastUsed
+    }),
+    resetProxyHealth,
+    initUI
+  };
+})();
