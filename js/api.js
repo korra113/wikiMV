@@ -319,7 +319,7 @@
     return res;
   }
 
-  const detailsMem = new Map(), inflight = new Map();
+  const detailsMem = new Map(), detailsMetaMem = new Map(), inflight = new Map();
 
   WM.api = {
     // Сохранена обратная совместимость интерфейса
@@ -520,15 +520,26 @@
 
     invalidatePlace(id, lang = null) {
       if (lang) {
-        detailsMem.delete(`${id}:${lang}`);
+        const cacheKey = `${id}:${lang}`;
+        detailsMem.delete(cacheKey);
+        detailsMetaMem.delete(cacheKey);
       } else {
         for (const k of Array.from(detailsMem.keys())) {
-          if (k.startsWith(`${id}:`)) detailsMem.delete(k);
+          if (k.startsWith(`${id}:`)) {
+            detailsMem.delete(k);
+            detailsMetaMem.delete(k);
+          }
         }
       }
       if (WM.cache && typeof WM.cache.deleteDetail === 'function') {
         WM.cache.deleteDetail(id, lang);
       }
+    },
+
+    getPlaceCacheAge(id, lang = 'ru') {
+      const ts = detailsMetaMem.get(`${id}:${lang}`);
+      if (!ts) return Infinity;
+      return Math.max(0, Date.now() - ts);
     },
 
     async nearestStreets(lat, lon, lang = 'ru') {
@@ -595,32 +606,78 @@
       if (!forceRefresh) {
         if (detailsMem.has(cacheKey)) return detailsMem.get(cacheKey);
 
-        const offline = await WM.cache.getDetail(id, lang);
-        if (offline) {
-          detailsMem.set(cacheKey, offline);
-          return offline;
+        const entry = (WM.cache && typeof WM.cache.getDetailEntry === 'function')
+          ? await WM.cache.getDetailEntry(id, lang)
+          : (() => WM.cache.getDetail(id, lang).then(data => (data ? { data, updatedAt: 0 } : null)))();
+
+        if (entry && entry.data) {
+          detailsMem.set(cacheKey, entry.data);
+          detailsMetaMem.set(cacheKey, entry.updatedAt || 0);
+          return entry.data;
         }
       } else {
         detailsMem.delete(cacheKey);
+        detailsMetaMem.delete(cacheKey);
       }
 
       if (inflight.has(cacheKey)) return inflight.get(cacheKey);
 
-      const p = request({ 
-        function: 'place.getbyid', 
-        id, 
-        language: lang, 
-        data_blocks: 'main,photos,comments,location,translate' 
-      }, true)
+      const params = {
+        function: 'place.getbyid',
+        id,
+        language: lang,
+        data_blocks: 'main,photos,comments,location,translate'
+      };
+      if (forceRefresh) params._ = Date.now();
+
+      const p = request(params, true)
         .then(d => {
           detailsMem.set(cacheKey, d);
+          detailsMetaMem.set(cacheKey, Date.now());
           WM.cache.saveDetail(id, d, lang);
-          if (detailsMem.size > C.DETAIL_CACHE_MAX) detailsMem.delete(detailsMem.keys().next().value);
+          if (detailsMem.size > C.DETAIL_CACHE_MAX) {
+            const oldestKey = detailsMem.keys().next().value;
+            detailsMem.delete(oldestKey);
+            detailsMetaMem.delete(oldestKey);
+          }
           return d;
         })
         .finally(() => inflight.delete(cacheKey));
 
       inflight.set(cacheKey, p);
+      return p;
+    },
+
+    async revalidatePlace(id, lang = 'ru', signal = null) {
+      const cacheKey = `${id}:${lang}`;
+      if (inflight.has(cacheKey)) return inflight.get(cacheKey);
+
+      const revalKey = `reval:${cacheKey}`;
+      if (inflight.has(revalKey)) return inflight.get(revalKey);
+
+      const p = request({
+        function: 'place.getbyid',
+        id,
+        language: lang,
+        data_blocks: 'main,photos,comments,location,translate',
+        _: Date.now()
+      }, false, signal)
+        .then(d => {
+          if (d) {
+            detailsMem.set(cacheKey, d);
+            detailsMetaMem.set(cacheKey, Date.now());
+            WM.cache.saveDetail(id, d, lang);
+            if (detailsMem.size > C.DETAIL_CACHE_MAX) {
+              const oldestKey = detailsMem.keys().next().value;
+              detailsMem.delete(oldestKey);
+              detailsMetaMem.delete(oldestKey);
+            }
+          }
+          return d;
+        })
+        .finally(() => inflight.delete(revalKey));
+
+      inflight.set(revalKey, p);
       return p;
     }
   };
