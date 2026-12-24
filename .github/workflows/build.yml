@@ -1380,6 +1380,7 @@ jobs:
           import android.os.Build;
           import android.os.Bundle;
           import android.os.PowerManager;
+          import android.provider.DocumentsContract;
           import android.provider.Settings;
           import android.util.Base64;
           import android.view.View;
@@ -1404,10 +1405,15 @@ jobs:
           import androidx.core.view.WindowInsetsControllerCompat;
           import com.getcapacitor.BridgeActivity;
           import com.getcapacitor.BridgeWebViewClient;
+          import java.io.BufferedOutputStream;
+          import java.io.IOException;
           import java.io.OutputStream;
           import java.nio.charset.StandardCharsets;
           import java.util.ArrayList;
           import java.util.List;
+          import java.util.Locale;
+          import java.util.Map;
+          import java.util.concurrent.ConcurrentHashMap;
           import org.json.JSONObject;
 
           public class MainActivity extends BridgeActivity {
@@ -1418,6 +1424,70 @@ jobs:
               private long lastPermRequestTime = 0L;
               private byte[] pendingDownloadBytes;
               private OfflineMapManager offlineMapManager;
+              private final Map<String, ChunkedSaveSession> chunkedSaves = new ConcurrentHashMap<>();
+              private volatile String awaitingPickerReqId = null;
+              private volatile String pendingDownloadHintName = null;
+              private volatile long pendingDownloadHintTs = 0L;
+
+              private static class ChunkedSaveSession {
+                  final String reqId;
+                  final String fileName;
+                  final String mimeType;
+                  Uri uri;
+                  OutputStream os;
+                  final Object lock = new Object();
+                  volatile boolean closed = false;
+
+                  ChunkedSaveSession(String reqId, String fileName, String mimeType) {
+                      this.reqId = reqId;
+                      this.fileName = fileName;
+                      this.mimeType = mimeType;
+                  }
+              }
+
+              private final ActivityResultLauncher<Intent> chunkedSaveLauncher =
+                  registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
+                      final String reqId = awaitingPickerReqId;
+                      awaitingPickerReqId = null;
+                      if (reqId == null) return;
+                      final ChunkedSaveSession sess = chunkedSaves.get(reqId);
+                      if (sess == null) return;
+
+                      if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null && result.getData().getData() != null) {
+                          final Uri uri = result.getData().getData();
+                          try {
+                              OutputStream rawOs = getContentResolver().openOutputStream(uri);
+                              if (rawOs == null) throw new IOException("openOutputStream returned null");
+                              sess.uri = uri;
+                              sess.os = new BufferedOutputStream(rawOs, 262144);
+                              emitSaveEvent("wm:native-save-ready", reqId, true, null);
+                          } catch (Exception e) {
+                              chunkedSaves.remove(reqId);
+                              emitSaveEvent("wm:native-save-ready", reqId, false, e.getMessage());
+                          }
+                      } else {
+                          chunkedSaves.remove(reqId);
+                          emitSaveEvent("wm:native-save-ready", reqId, false, "cancelled");
+                      }
+                  });
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+              
 
               private final ActivityResultLauncher<Intent> saveFileLauncher =
                   registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
@@ -1488,6 +1558,12 @@ jobs:
                                   if (resp != null) return resp;
                               }
                               return super.shouldInterceptRequest(view, request);
+                          }
+
+                          @Override
+                          public void onPageFinished(WebView view, String url) {
+                              super.onPageFinished(view, url);
+                              injectDownloadNameHook(view);
                           }
                       });
 
@@ -1690,6 +1766,102 @@ jobs:
                           }
 
                           @JavascriptInterface
+                          public void setPendingDownloadName(String name) {
+                              if (name != null && !name.trim().isEmpty()) {
+                                  pendingDownloadHintName = name.trim();
+                                  pendingDownloadHintTs = System.currentTimeMillis();
+                              } else {
+                                  pendingDownloadHintName = null;
+                                  pendingDownloadHintTs = 0L;
+                              }
+                          }
+
+                          @JavascriptInterface
+                          public void beginChunkedDownload(String reqId, String fileName, String mimeType) {
+                              if (reqId == null || reqId.isEmpty()) return;
+                              final String finalName = (fileName != null && !fileName.isEmpty()) ? fileName : "wikimv_export";
+                              final String finalMime = resolveCreateDocMime(finalName, mimeType);
+                              final ChunkedSaveSession sess = new ChunkedSaveSession(reqId, finalName, finalMime);
+                              chunkedSaves.put(reqId, sess);
+
+                              runOnUiThread(() -> {
+                                  try {
+                                      if (awaitingPickerReqId != null) {
+                                          ChunkedSaveSession prev = chunkedSaves.remove(awaitingPickerReqId);
+                                          if (prev != null) {
+                                              emitSaveEvent("wm:native-save-ready", awaitingPickerReqId, false, "busy");
+                                          }
+                                      }
+                                      awaitingPickerReqId = reqId;
+                                      Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                                      intent.addCategory(Intent.CATEGORY_OPENABLE);
+                                      intent.setType(finalMime);
+                                      intent.putExtra(Intent.EXTRA_TITLE, finalName);
+                                      chunkedSaveLauncher.launch(intent);
+                                  } catch (Exception e) {
+                                      awaitingPickerReqId = null;
+                                      chunkedSaves.remove(reqId);
+                                      emitSaveEvent("wm:native-save-ready", reqId, false, e.getMessage());
+                                  }
+                              });
+                          }
+
+                          @JavascriptInterface
+                          public boolean writeDownloadChunk(String reqId, String base64Chunk) {
+                              if (reqId == null || base64Chunk == null) return false;
+                              ChunkedSaveSession sess = chunkedSaves.get(reqId);
+                              if (sess == null || sess.closed) return false;
+                              synchronized (sess.lock) {
+                                  if (sess.closed || sess.os == null) return false;
+                                  try {
+                                      byte[] bytes = Base64.decode(base64Chunk, Base64.DEFAULT);
+                                      if (bytes.length > 0) {
+                                          sess.os.write(bytes);
+                                      }
+                                      return true;
+                                  } catch (Throwable e) {
+                                      return false;
+                                  }
+                              }
+                          }
+
+                          @JavascriptInterface
+                          public boolean finishChunkedDownload(String reqId) {
+                              if (reqId == null) return false;
+                              ChunkedSaveSession sess = chunkedSaves.remove(reqId);
+                              if (sess == null) return false;
+                              synchronized (sess.lock) {
+                                  sess.closed = true;
+                                  try {
+                                      if (sess.os != null) {
+                                          sess.os.flush();
+                                          sess.os.close();
+                                          sess.os = null;
+                                      }
+                                      return true;
+                                  } catch (Throwable e) {
+                                      return false;
+                                  }
+                              }
+                          }
+
+                          @JavascriptInterface
+                          public void abortChunkedDownload(String reqId) {
+                              if (reqId == null) return;
+                              if (reqId.equals(awaitingPickerReqId)) awaitingPickerReqId = null;
+                              ChunkedSaveSession sess = chunkedSaves.remove(reqId);
+                              if (sess == null) return;
+                              synchronized (sess.lock) {
+                                  sess.closed = true;
+                                  try { if (sess.os != null) sess.os.close(); } catch (Exception ignored) {}
+                                  sess.os = null;
+                                  if (sess.uri != null) {
+                                      try { DocumentsContract.deleteDocument(getContentResolver(), sess.uri); } catch (Exception ignored) {}
+                                  }
+                              }
+                          }
+
+                          @JavascriptInterface
                           public void saveDownloadedFile(String dataUrl, String fileName, String mimeType) {
                               if (dataUrl == null || dataUrl.isEmpty()) return;
                               try {
@@ -1701,16 +1873,13 @@ jobs:
                                           ? Base64.decode(payload, Base64.DEFAULT)
                                           : Uri.decode(payload).getBytes(StandardCharsets.UTF_8);
 
+                                  final String finalName = (fileName != null && !fileName.isEmpty()) ? fileName : "wikimv_export";
                                   String resolvedMime = mimeType;
-                                  if ((resolvedMime == null || resolvedMime.equals("*/*")) && header.startsWith("data:")) {
+                                  if ((resolvedMime == null || resolvedMime.isEmpty()) && header.startsWith("data:")) {
                                       int semi = header.indexOf(';');
                                       if (semi > 5) resolvedMime = header.substring(5, semi);
                                   }
-                                  if (resolvedMime == null || resolvedMime.isEmpty()) {
-                                      resolvedMime = "application/octet-stream";
-                                  }
-                                  final String finalMime = resolvedMime;
-                                  final String finalName = (fileName != null && !fileName.isEmpty()) ? fileName : "wikimv_export";
+                                  final String finalMime = resolveCreateDocMime(finalName, resolvedMime);
 
                                   runOnUiThread(() -> {
                                       try {
@@ -1783,21 +1952,41 @@ jobs:
                       this.bridge.getWebView().setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {
                           try {
                               if (url != null && (url.startsWith("blob:") || url.startsWith("data:"))) {
-                                  final String fileName = URLUtil.guessFileName(url, contentDisposition, mimetype);
-                                  final String safeMime = (mimetype != null && !mimetype.isEmpty() && !mimetype.equals("application/octet-stream"))
-                                          ? mimetype
-                                          : "*/*";
+                                  String guessed = URLUtil.guessFileName(url, contentDisposition, mimetype);
+                                  String hint = pendingDownloadHintName;
+                                  long hintAge = System.currentTimeMillis() - pendingDownloadHintTs;
+                                  pendingDownloadHintName = null;
+                                  final String fileName = (hint != null && !hint.isEmpty() && hintAge < 15000L) ? hint : guessed;
+                                  final String safeMime = resolveCreateDocMime(fileName, mimetype);
+                                  final String reqId = "dl_" + System.currentTimeMillis() + "_" + (int) (Math.random() * 10000);
                                   String js = "(function(){"
+                                          + "var reqId=" + JSONObject.quote(reqId) + ";"
                                           + "fetch(" + JSONObject.quote(url) + ")"
                                           + ".then(function(r){return r.blob();})"
                                           + ".then(function(b){"
-                                          + "  var fr=new FileReader();"
-                                          + "  fr.onloadend=function(){"
-                                          + "    if(window.AndroidBridge && window.AndroidBridge.saveDownloadedFile){"
-                                          + "      window.AndroidBridge.saveDownloadedFile(fr.result, " + JSONObject.quote(fileName) + ", " + JSONObject.quote(safeMime) + ");"
-                                          + "    }"
+                                          + "  if(!(window.AndroidBridge && window.AndroidBridge.beginChunkedDownload)){return;}"
+                                          + "  var onReady=function(ev){"
+                                          + "    var d=ev.detail||{};if(d.reqId!==reqId)return;"
+                                          + "    window.removeEventListener('wm:native-save-ready',onReady);"
+                                          + "    if(!d.ok)return;"
+                                          + "    (async function(){"
+                                          + "      var CHUNK=524288;"
+                                          + "      for(var off=0;off<b.size;off+=CHUNK){"
+                                          + "        var slice=b.slice(off,Math.min(b.size,off+CHUNK));"
+                                          + "        var b64=await new Promise(function(res,rej){"
+                                          + "          var fr=new FileReader();"
+                                          + "          fr.onloadend=function(){var s=String(fr.result||'');var i=s.indexOf(',');res(i>=0?s.slice(i+1):'');};"
+                                          + "          fr.onerror=rej;fr.readAsDataURL(slice);"
+                                          + "        });"
+                                          + "        if(!window.AndroidBridge.writeDownloadChunk(reqId,b64)){"
+                                          + "          window.AndroidBridge.abortChunkedDownload(reqId);return;"
+                                          + "        }"
+                                          + "      }"
+                                          + "      window.AndroidBridge.finishChunkedDownload(reqId);"
+                                          + "    })().catch(function(){window.AndroidBridge.abortChunkedDownload(reqId);});"
                                           + "  };"
-                                          + "  fr.readAsDataURL(b);"
+                                          + "  window.addEventListener('wm:native-save-ready',onReady);"
+                                          + "  window.AndroidBridge.beginChunkedDownload(reqId," + JSONObject.quote(fileName) + "," + JSONObject.quote(safeMime) + ");"
                                           + "}).catch(function(){});"
                                           + "})();";
                                   this.bridge.getWebView().evaluateJavascript(js, null);
@@ -1863,9 +2052,85 @@ jobs:
                   notifyPermissionsChangedToJs();
               }
 
+              private void injectDownloadNameHook(WebView view) {
+                  if (view == null) return;
+                  String js = "(function(){"
+                          + "if(window.__wmDlHooked)return;"
+                          + "window.__wmDlHooked=true;"
+                          + "var origClick=HTMLAnchorElement.prototype.click;"
+                          + "HTMLAnchorElement.prototype.click=function(){"
+                          + "  try{"
+                          + "    var dl=this.getAttribute('download')||this.download||'';"
+                          + "    var hr=this.getAttribute('href')||this.href||'';"
+                          + "    if(dl&&(hr.indexOf('blob:')===0||hr.indexOf('data:')===0)&&window.AndroidBridge&&window.AndroidBridge.setPendingDownloadName){"
+                          + "      window.AndroidBridge.setPendingDownloadName(dl);"
+                          + "    }"
+                          + "  }catch(e){}"
+                          + "  return origClick.apply(this,arguments);"
+                          + "};"
+                          + "document.addEventListener('click',function(e){"
+                          + "  try{"
+                          + "    var a=e.target&&e.target.closest?e.target.closest('a[download]'):null;"
+                          + "    if(!a)return;"
+                          + "    var dl=a.getAttribute('download')||a.download||'';"
+                          + "    var hr=a.getAttribute('href')||a.href||'';"
+                          + "    if(dl&&(hr.indexOf('blob:')===0||hr.indexOf('data:')===0)&&window.AndroidBridge&&window.AndroidBridge.setPendingDownloadName){"
+                          + "      window.AndroidBridge.setPendingDownloadName(dl);"
+                          + "    }"
+                          + "  }catch(err){}"
+                          + "},true);"
+                          + "})();";
+                  view.evaluateJavascript(js, null);
+              }
+
+              private void emitSaveEvent(String eventName, String reqId, boolean ok, String error) {
+                  if (bridge == null || bridge.getWebView() == null) return;
+                  try {
+                      JSONObject d = new JSONObject();
+                      d.put("reqId", reqId);
+                      d.put("ok", ok);
+                      if (error != null) d.put("error", error);
+                      final String js = "window.dispatchEvent(new CustomEvent(" + JSONObject.quote(eventName)
+                              + ", { detail: JSON.parse(" + JSONObject.quote(d.toString()) + ") }));";
+                      WebView wv = bridge.getWebView();
+                      wv.post(() -> wv.evaluateJavascript(js, null));
+                  } catch (Exception ignored) {}
+              }
+
+              private static String resolveCreateDocMime(String fileName, String mimeType) {
+                  String ext = "";
+                  if (fileName != null) {
+                      int dot = fileName.lastIndexOf('.');
+                      if (dot >= 0) ext = fileName.substring(dot + 1).toLowerCase(Locale.ROOT);
+                  }
+                  switch (ext) {
+                      case "png": return "image/png";
+                      case "jpg":
+                      case "jpeg": return "image/jpeg";
+                      case "webp": return "image/webp";
+                      case "svg": return "image/svg+xml";
+                      case "tif":
+                      case "tiff": return "image/tiff";
+                      case "pdf": return "application/pdf";
+                      default: break;
+                  }
+                  if (mimeType != null && mimeType.startsWith("image/")) {
+                      return mimeType;
+                  }
+                  return "*/*";
+              }
+
               @Override
               public void onDestroy() {
                   super.onDestroy();
+                  for (ChunkedSaveSession sess : chunkedSaves.values()) {
+                      synchronized (sess.lock) {
+                          sess.closed = true;
+                          try { if (sess.os != null) sess.os.close(); } catch (Exception ignored) {}
+                          sess.os = null;
+                      }
+                  }
+                  chunkedSaves.clear();
                   if (offlineMapManager != null) {
                       offlineMapManager.closeAll();
                   }
