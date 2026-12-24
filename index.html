@@ -3312,6 +3312,7 @@
                 <div id="wm-account-status" class="hint-text" style="margin: 0 0 8px; font-weight: 700;">
                   ⚪ Вы не авторизованы в аккаунте Wikimapia
                 </div>
+                <div id="wm-write-proxy-status" class="hint-text" style="margin: 0 0 8px;"></div>
 
                 <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px;">
                   <button type="button" id="btn-wm-account-login" class="btn btn-primary" style="flex: 1; font-size: 12px; padding: 7px 10px;">🔐 Войти в Wikimapia</button>
@@ -3336,6 +3337,24 @@
                     <div class="form-group" style="margin-bottom: 8px;">
                       <label for="wm-write-cfg-photosurl">URL загрузчика фото:</label>
                       <input type="text" id="wm-write-cfg-photosurl" class="styled-input" placeholder="https://photos.wikimapia.org/ajax/photoUploader/">
+                    </div>
+                    <div class="form-group" style="margin-bottom: 8px;">
+                      <label for="wm-write-cfg-proxymode">Прокси для входа и записи:</label>
+                      <select id="wm-write-cfg-proxymode" class="styled-select">
+                        <option value="auto" selected>⚡ Авто (браузер: Yandex ⇄ CF, APK: напрямую)</option>
+                        <option value="proxy">🔄 Всегда через прокси (Yandex ⇄ CF)</option>
+                        <option value="yandex">🟡 Только Yandex Cloud</option>
+                        <option value="cf">🟠 Только Cloudflare Worker</option>
+                        <option value="direct">📡 Всегда напрямую (без прокси)</option>
+                      </select>
+                    </div>
+                    <div class="form-group" style="margin-bottom: 8px;">
+                      <label for="wm-write-cfg-yandexproxy">URL прокси Yandex Cloud:</label>
+                      <input type="text" id="wm-write-cfg-yandexproxy" class="styled-input" placeholder="https://functions.yandexcloud.net/d4e100u26krnn0mkl3ma">
+                    </div>
+                    <div class="form-group" style="margin-bottom: 8px;">
+                      <label for="wm-write-cfg-cfproxy">URL прокси Cloudflare Worker:</label>
+                      <input type="text" id="wm-write-cfg-cfproxy" class="styled-input" placeholder="https://weather-soil-proxy.sylar1907942.workers.dev">
                     </div>
                     <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px;">
                       <div class="form-group" style="margin: 0;">
@@ -3628,10 +3647,52 @@
             </small>
           </div>
         </details>
+
+        <!-- 7. РАЗДЕЛ: FAQ (ВОПРОС НЕЙРОСЕТИ) -->
+        <details class="spoiler" id="spoiler-faq">
+          <summary class="spoiler-title">
+            <span>🤖 FAQ / Вопрос нейросети</span>
+            <span class="chevron">▼</span>
+          </summary>
+          <div class="spoiler-body">
+            <div class="guide-tip-box" style="margin-top: 0; margin-bottom: 10px;">
+              <div class="guide-tip-title">💡 Как получить ответ или инструкцию</div>
+              <p style="margin: 0; font-size: 11.5px; line-height: 1.45;">
+                Введите вопрос о приложении и нажмите кнопку копирования. В буфер обмена попадёт ваш вопрос вместе со словарём знаний по приложению — вставьте текст в чат любой нейросети (ChatGPT, DeepSeek, Gemini, Claude и др.).
+              </p>
+            </div>
+
+            <div id="faq-kb-status" class="faq-kb-status">⏳ База знаний загрузится при открытии</div>
+
+            <div class="form-group" style="margin-bottom: 8px;">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                <label for="faq-question-input" style="margin: 0;">Ваш вопрос по приложению:</label>
+                <button type="button" id="btn-faq-clear" class="btn-link" style="font-size: 11px;" hidden>✕ Очистить</button>
+              </div>
+              <textarea id="faq-question-input" class="styled-input faq-textarea" rows="3" placeholder="Например: Как включить 3D-рельеф? Почему не работает шагомер без GPS? Как скачать карты в офлайн?"></textarea>
+            </div>
+
+            <div class="form-group" style="margin-bottom: 10px;">
+              <label for="faq-context-mode">Объём базы в буфере обмена:</label>
+              <select id="faq-context-mode" class="styled-select">
+                <option value="full" selected>📚 Полная база знаний (максимальная точность)</option>
+                <option value="relevant">⚡ Только подходящие разделы (меньше текста)</option>
+              </select>
+            </div>
+
+            <div class="faq-actions-row">
+              <button type="button" id="btn-faq-copy" class="btn btn-primary faq-copy-btn">
+                📋 Скопировать вопрос для нейросети
+              </button>
+            </div>
+
+            <div id="faq-copy-result" class="faq-copy-result" hidden></div>
+          </div>
+        </details>
       </div>
       <div class="modal-actions" style="justify-content: space-between; align-items: center;">
         <span style="display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: var(--bg-secondary); border: 1px solid var(--border); color: var(--text-muted); font-size: 11.5px; font-weight: 600; white-space: nowrap;">
-          Версия 1.5.0
+          Версия 1.5.1
         </span>
         <div style="display: flex; gap: 8px;">
           <button id="modal-cancel" class="btn btn-secondary">Закрыть</button>
@@ -5553,6 +5614,23 @@
     <div class="tri-picker-actions">
       <button type="button" id="btn-tri-picker-cancel" class="tri-picker-btn cancel" title="Отменить выбор">✕</button>
       <button type="button" id="btn-tri-picker-ok" class="tri-picker-btn ok" title="Зафиксировать точку">✓ OK</button>
+    </div>
+  </div>
+</div>
+
+<!-- ПАНЕЛЬ ВЫБОРА ТОЧКИ НА КАРТЕ ДЛЯ РЕДАКТОРА ОБЪЕКТА WIKIMAPIA -->
+<div id="wm-pe-point-picker-hud" class="triangle-picker-hud" hidden style="z-index: 3400;">
+  <div class="tri-picker-body">
+    <div class="tri-picker-info">
+      <div class="tri-picker-title-row">
+        <span class="tri-picker-badge">📍 Точка</span>
+        <span class="tri-picker-title">Наведите перекрестие на объект</span>
+      </div>
+      <div id="wm-pe-picker-coords" class="tri-picker-sub">0.000000, 0.000000</div>
+    </div>
+    <div class="tri-picker-actions">
+      <button type="button" id="btn-wm-pe-picker-cancel" class="tri-picker-btn cancel" title="Отмена">✕</button>
+      <button type="button" id="btn-wm-pe-picker-ok" class="tri-picker-btn ok" title="Выбрать эту точку">✓ Готово</button>
     </div>
   </div>
 </div>
