@@ -505,6 +505,9 @@
           if (detail.is_building !== undefined) o.is_building = toBool(detail.is_building);
           if (detail.is_region !== undefined) o.is_region = toBool(detail.is_region);
           if (detail.is_deleted !== undefined) o.is_deleted = toBool(detail.is_deleted);
+          if (detail.title && (detail.language_iso === 'ru' || !o.title)) {
+            o.title = detail.title;
+          }
 
           const ph = detail.photos;
           o.photosCount = Array.isArray(ph) ? ph.length : (ph && typeof ph === 'object' ? Object.keys(ph).length : 0);
@@ -541,7 +544,7 @@
 
     saveDetail(id, data, lang = 'ru') { 
       const key = `${id}:${lang}`;
-      dbPut('details', { id: key, data });
+      dbPut('details', { id: key, data, updatedAt: Date.now() });
       this.applyDetail(id, data);
     },
 
@@ -637,7 +640,7 @@
         }
         this.applyDetail(numId, detail);
         if (preferLocal && detail && opts && opts.lang) {
-          dbPut('details', { id: `${numId}:${opts.lang}`, data: detail });
+          dbPut('details', { id: `${numId}:${opts.lang}`, data: detail, updatedAt: Date.now() });
         }
         dbPut('objects', o);
         return o;
@@ -665,7 +668,7 @@
       if (detail) {
         this.applyDetail(numId, detail);
         if (opts && opts.preferFallbackPts && opts.lang) {
-          dbPut('details', { id: `${numId}:${opts.lang}`, data: detail });
+          dbPut('details', { id: `${numId}:${opts.lang}`, data: detail, updatedAt: Date.now() });
         }
       } else {
         dbPut('objects', o);
@@ -673,7 +676,7 @@
       return o;
     },
 
-    getDetail(id, lang = 'ru') {
+    getDetailEntry(id, lang = 'ru') {
       const key = `${id}:${lang}`;
       return new Promise((resolve) => {
         if (!db) return resolve(null);
@@ -681,10 +684,12 @@
           const req = db.transaction('details', 'readonly').objectStore('details').get(key);
           req.onsuccess = () => {
             if (req.result) {
-              resolve(req.result.data);
+              resolve({ data: req.result.data, updatedAt: req.result.updatedAt || 0 });
             } else if (lang === 'ru') {
               const fallbackReq = db.transaction('details', 'readonly').objectStore('details').get(id);
-              fallbackReq.onsuccess = () => resolve(fallbackReq.result ? fallbackReq.result.data : null);
+              fallbackReq.onsuccess = () => resolve(fallbackReq.result
+                ? { data: fallbackReq.result.data, updatedAt: fallbackReq.result.updatedAt || 0 }
+                : null);
               fallbackReq.onerror = () => resolve(null);
             } else {
               resolve(null);
@@ -693,6 +698,10 @@
           req.onerror = () => resolve(null);
         } catch (e) { resolve(null); }
       });
+    },
+
+    getDetail(id, lang = 'ru') {
+      return this.getDetailEntry(id, lang).then(entry => (entry ? entry.data : null));
     },
 
     evict(protectedKeys) {
