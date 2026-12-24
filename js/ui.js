@@ -8480,14 +8480,25 @@ el('button', {
       el('span', { class: 'sheet-tab-action-title', text: `Всего отзывов: ${cs.length}` })
     ));
 
+    const normalizeCommentAvatarUrl = (rawPhoto) => {
+      let u = String(rawPhoto || '').trim();
+      if (!u || /nofoto/i.test(u)) return '';
+      if (u.startsWith('//')) {
+        u = 'https:' + u;
+      } else if (/^https?:\/\//i.test(u)) {
+        u = u.replace(/^http:\/\//i, 'https://');
+      } else {
+        const path = u.startsWith('/') ? u : '/' + u;
+        const host = /^\/photos\//i.test(path) ? 'https://photos.wikimapia.org' : 'https://wikimapia.org';
+        u = host + path;
+      }
+      return u.replace(/^https:\/\/photos\.wikimapia\.org(\/p\/u\/)/i, 'https://wikimapia.org$1');
+    };
+
     cs.forEach(c => {
       const authorName = c.name || c.user_name || 'Анонимный участник';
       const userId = +c.user_id || 0;
-
-      let userPhoto = c.user_photo || '';
-      if (userPhoto && !userPhoto.startsWith('http')) {
-        userPhoto = `https://photos.wikimapia.org${userPhoto}`;
-      }
+      const userPhoto = normalizeCommentAvatarUrl(c.user_photo);
 
       const dateStr = fmtDate(c.date || c.time);
       const isGood = typeof c.good === 'number' && c.good > 0;
@@ -8495,19 +8506,28 @@ el('button', {
       const moderName = c.moder_name || '';
 
       const header = el('div', { class: 'comment-header' });
+      const initial = (authorName.trim()[0] || '?').toUpperCase();
+      const createPlaceholder = () => el('div', { class: 'comment-avatar-placeholder', text: initial });
 
-      if (userPhoto && !userPhoto.includes('nofoto')) {
+      if (userPhoto) {
         header.append(el('img', {
           class: 'comment-avatar',
           src: userPhoto,
           alt: authorName,
           loading: 'lazy',
           decoding: 'async',
-          onerror: (e) => { e.target.style.display = 'none'; }
+          referrerpolicy: 'no-referrer',
+          onerror: (e) => {
+            const imgEl = e.target;
+            if (imgEl && imgEl.parentNode) {
+              imgEl.replaceWith(createPlaceholder());
+            } else if (imgEl) {
+              imgEl.style.display = 'none';
+            }
+          }
         }));
       } else {
-        const initial = (authorName.trim()[0] || '?').toUpperCase();
-        header.append(el('div', { class: 'comment-avatar-placeholder', text: initial }));
+        header.append(createPlaceholder());
       }
 
       const metaBlock = el('div', { class: 'comment-user-info' });
@@ -9662,6 +9682,18 @@ el('button', {
   let searchInatSelectedTaxon = null;
   let searchAcTimer = null;
   let searchAcAbort = null;
+  let searchWmCatsSeq = 0;
+  let searchWmCatsState = {
+    query: '',
+    lang: 'ru',
+    page: 1,
+    found: 0,
+    items: [],
+    done: false,
+    loading: false,
+    loadingMore: false,
+    error: ''
+  };
 
   function stopSearchStatusTimer() {
     if (searchElapsedTimer) {
@@ -9682,6 +9714,7 @@ el('button', {
 
   function cancelPendingSearch() {
     activeSearchSeq++;
+    searchWmCatsSeq++;
     clearTimeout(searchDebounceTimer);
     clearTimeout(searchAcTimer);
     if (activeSearchAbort) {
@@ -9805,6 +9838,234 @@ el('button', {
     });
 
     listEl.append(wrap);
+  }
+
+  function isSearchWmCatActive(cat, activeTag) {
+    if (!cat || !activeTag) return false;
+    if (cat.id && activeTag.id && Number(cat.id) === Number(activeTag.id)) return true;
+    const catTitle = (cat.title || cat.name || '').trim().toLowerCase();
+    const tagTitle = (activeTag.title || '').trim().toLowerCase();
+    return !!(catTitle && tagTitle && catTitle === tagTitle);
+  }
+
+  function renderWmCategoriesList() {
+    const listEl = $('search-results');
+    if (!listEl) return;
+    const prevScroll = listEl.scrollTop;
+    listEl.textContent = '';
+
+    const activeTag = (WM.view && WM.view.getActiveTag) ? WM.view.getActiveTag() : null;
+    if (activeTag) {
+      listEl.append(
+        el('div', { class: 'wm-search-cat-active-banner' },
+          el('span', {
+            class: 'wm-search-cat-active-title',
+            text: `🏷️ На карте подсвечена: «${activeTag.title}»`,
+            title: activeTag.title
+          }),
+          el('div', { class: 'wm-search-cat-active-btns' },
+            el('button', {
+              type: 'button',
+              class: 'btn btn-secondary',
+              style: 'font-size: 11px; padding: 4px 8px;',
+              text: '📋 Список',
+              onclick: () => {
+                cancelPendingSearch();
+                $('modal-search')?.classList.remove('open');
+                clearHistoryState('search');
+                openObjectsListModal(false, activeTag);
+              }
+            }),
+            el('button', {
+              type: 'button',
+              class: 'btn btn-danger-outline',
+              style: 'font-size: 11px; padding: 4px 8px;',
+              text: '✕ Снять',
+              onclick: () => {
+                if (WM.view && WM.view.clearTagFilter) WM.view.clearTagFilter();
+                renderWmCategoriesList();
+                showToast('🏷️ Подсветка категории снята');
+              }
+            })
+          )
+        )
+      );
+    }
+
+    listEl.append(
+      el('div', { class: 'search-tags-hint' },
+        el('div', { class: 'search-tags-hint-title', text: '🏷️ Поиск категорий Wikimapia' }),
+        el('div', {
+          class: 'search-tags-hint-desc',
+          html: 'Выберите категорию из базы Wikimapia — <b>объекты этой категории подсветятся на карте</b> и будут подгружаться при перемещении.'
+        })
+      )
+    );
+
+    if (searchWmCatsState.loading && !searchWmCatsState.items.length) {
+      listEl.append(el('div', { class: 'muted', text: '⏳ Загрузка категорий Wikimapia…' }));
+      return;
+    }
+
+    if (searchWmCatsState.error && !searchWmCatsState.items.length) {
+      listEl.append(
+        el('div', { class: 'muted', style: 'padding: 16px 8px;' },
+          el('div', { style: 'margin-bottom: 10px;', text: `⚠️ ${searchWmCatsState.error}` }),
+          el('button', {
+            type: 'button',
+            class: 'btn btn-secondary',
+            style: 'font-size: 12px; padding: 6px 12px;',
+            text: '🔄 Повторить',
+            onclick: () => {
+              searchWmCatsState.error = '';
+              loadWmCategoriesSearch(searchWmCatsState.query, 1, false);
+            }
+          })
+        )
+      );
+      return;
+    }
+
+    if (!searchWmCatsState.items.length) {
+      listEl.append(el('div', { class: 'muted', text: 'Подходящих категорий не найдено' }));
+      return;
+    }
+
+    const wrap = el('div', { class: 'wm-search-cats-list' });
+    searchWmCatsState.items.forEach(cat => {
+      const isSelected = isSearchWmCatActive(cat, activeTag);
+      const itemBtn = el('button', {
+        type: 'button',
+        class: 'wm-search-cat-item' + (isSelected ? ' active' : ''),
+        title: `Подсветить категорию «${cat.title}» на карте`,
+        onclick: () => {
+          if (WM.isWikimapiaDisabled && WM.isWikimapiaDisabled()) {
+            showToast('⚠️ Слой Wikimapia отключён в настройках');
+            return;
+          }
+          cancelPendingSearch();
+          $('modal-search')?.classList.remove('open');
+          clearHistoryState('search');
+          if (WM.view && WM.view.toggleTagFilter) {
+            WM.view.toggleTagFilter({ id: cat.id || null, title: cat.title });
+          }
+          showToast(isSelected
+            ? `🏷️ Подсветка категории «${cat.title}» снята`
+            : `🏷️ Поиск и подсветка: «${cat.title}»`
+          );
+        }
+      },
+        el('span', { class: 'wm-search-cat-left' },
+          el('span', { class: 'wm-search-cat-chk', text: isSelected ? '✨' : '🏷️' }),
+          cat.icon ? el('img', { class: 'wm-poly-cat-icon', src: safeUrl(cat.icon), alt: '', loading: 'lazy' }) : null,
+          el('span', { class: 'wm-search-cat-title', text: cat.title })
+        ),
+        el('span', { class: 'wm-poly-cat-item-right' },
+          cat.amount ? el('span', { class: 'wm-poly-cat-amount', text: cat.amount.toLocaleString(uiLocale()) }) : null,
+          cat.id ? el('span', { class: 'wm-search-cat-id', text: `#${cat.id}` }) : null
+        )
+      );
+      wrap.append(itemBtn);
+    });
+
+    if (!searchWmCatsState.done) {
+      wrap.append(
+        el('button', {
+          type: 'button',
+          class: 'wm-poly-cat-more-btn',
+          disabled: !!searchWmCatsState.loadingMore,
+          text: searchWmCatsState.loadingMore
+            ? '⏳ Загрузка…'
+            : `⬇️ Загрузить ещё (${searchWmCatsState.items.length} из ${searchWmCatsState.found})`,
+          onclick: () => loadWmCategoriesSearch(searchWmCatsState.query, searchWmCatsState.page + 1, true)
+        })
+      );
+    }
+
+    listEl.append(wrap);
+    if (prevScroll > 0) listEl.scrollTop = prevScroll;
+  }
+
+  async function loadWmCategoriesSearch(rawQuery = '', page = 1, append = false) {
+    if (!WM.api || typeof WM.api.getCategories !== 'function') return;
+    const q = String(rawQuery || '').trim();
+    const lang = (WM.i18n && WM.i18n.lang === 'en') ? 'en' : 'ru';
+
+    if (
+      !append &&
+      searchWmCatsState.query === q &&
+      searchWmCatsState.lang === lang &&
+      searchWmCatsState.items.length > 0 &&
+      !searchWmCatsState.error
+    ) {
+      hideSearchStatus();
+      renderWmCategoriesList();
+      return;
+    }
+
+    const seq = ++searchWmCatsSeq;
+    if (!append) {
+      searchWmCatsState = {
+        query: q,
+        lang,
+        page: 1,
+        found: 0,
+        items: [],
+        done: false,
+        loading: true,
+        loadingMore: false,
+        error: ''
+      };
+      renderSearchStatusBar({
+        mode: navigator.onLine === false ? 'warn' : 'loading',
+        text: q ? 'Поиск категорий Wikimapia…' : 'Загрузка категорий Wikimapia…'
+      });
+    } else {
+      searchWmCatsState.loadingMore = true;
+      searchWmCatsState.error = '';
+    }
+    renderWmCategoriesList();
+
+    try {
+      const res = await WM.api.getCategories(q, page, lang);
+      if (seq !== searchWmCatsSeq || searchSource !== 'wm-cats') return;
+
+      const incoming = Array.isArray(res && res.categories) ? res.categories : [];
+      const merged = append ? [...searchWmCatsState.items] : [];
+      const seen = new Set(merged.map(c => c.id || c.title));
+      incoming.forEach(c => {
+        const key = c.id || c.title;
+        if (!seen.has(key)) {
+          seen.add(key);
+          merged.push(c);
+        }
+      });
+
+      const found = Number(res && res.found) || merged.length;
+      searchWmCatsState = {
+        query: q,
+        lang,
+        page,
+        found,
+        items: merged,
+        done: merged.length >= found || incoming.length === 0,
+        loading: false,
+        loadingMore: false,
+        error: ''
+      };
+      hideSearchStatus();
+      renderWmCategoriesList();
+    } catch (err) {
+      if (seq !== searchWmCatsSeq || searchSource !== 'wm-cats') return;
+      searchWmCatsState.loading = false;
+      searchWmCatsState.loadingMore = false;
+      searchWmCatsState.error = (err && err.message) ? err.message : 'Ошибка загрузки категорий';
+      renderSearchStatusBar({
+        mode: 'error',
+        text: `⚠️ ${searchWmCatsState.error}`
+      });
+      renderWmCategoriesList();
+    }
   }
 
   // Маркер перехода к координатам поиска
@@ -10261,6 +10522,11 @@ el('button', {
   async function executeSearch(rawQuery) {
     const q = (rawQuery || '').trim();
 
+    if (searchSource === 'wm-cats') {
+      loadWmCategoriesSearch(q, 1, false);
+      return;
+    }
+
     if (searchSource === 'tags') {
       hideSearchStatus();
       renderTagsSearch(q);
@@ -10432,34 +10698,61 @@ el('button', {
             }
           }
         } else if (srcObj.id === 'wm') {
+          let foundById = false;
           if (wmIdFromQuery && WM.api && WM.api.place) {
-            const d = await WM.api.place(wmIdFromQuery, 'ru');
-            if (d && d.location) {
-              const lat = parseFloat(d.location.lat ?? ((+d.location.south + +d.location.north) / 2));
-              const lon = parseFloat(d.location.lon ?? ((+d.location.west + +d.location.east) / 2));
-              if (isFinite(lat) && isFinite(lon)) {
-                res.push({
-                  source: 'wm',
-                  title: d.title || `Объект #${wmIdFromQuery}`,
-                  subtitle: `ID #${wmIdFromQuery}`,
-                  lat,
-                  lon,
-                  wmId: wmIdFromQuery,
-                  zoom: 16
-                });
+            try {
+              const d = await WM.api.place(wmIdFromQuery, 'ru');
+              if (d && d.location) {
+                const lat = parseFloat(d.location.lat ?? ((+d.location.south + +d.location.north) / 2));
+                const lon = parseFloat(d.location.lon ?? ((+d.location.west + +d.location.east) / 2));
+                if (isFinite(lat) && isFinite(lon)) {
+                  foundById = true;
+                  res.push({
+                    source: 'wm',
+                    title: d.title || d.name || `Объект #${wmIdFromQuery}`,
+                    subtitle: `ID #${wmIdFromQuery}`,
+                    lat,
+                    lon,
+                    wmId: wmIdFromQuery,
+                    zoom: 16
+                  });
+                }
               }
-            }
+            } catch (e) {}
           }
-          if (WM.api && typeof WM.api.search === 'function') {
-            const arr = await WM.api.search(q, center.lat, center.lng, { limit, signal: masterAbort.signal });
-            (arr || []).forEach(p => {
-              const lat = parseFloat(p.lat ?? p.location?.lat);
-              const lon = parseFloat(p.lon ?? p.location?.lon);
+          if (foundById) {
+            // Уже нашли конкретный объект по точному ID / ссылке
+          } else if (WM.api && typeof WM.api.search === 'function') {
+            const arr = await WM.api.search(q, center.lat, center.lng, {
+              limit,
+              signal: masterAbort.signal,
+              scope: searchPrefs.scope
+            });
+            (arr || []).slice(0, limit).forEach(p => {
+              const loc = p.location || {};
+              const lat = parseFloat(
+                p.lat ?? loc.lat ??
+                ((loc.north != null && loc.south != null) ? (+loc.north + +loc.south) / 2 : NaN)
+              );
+              const lon = parseFloat(
+                p.lon ?? loc.lon ??
+                ((loc.east != null && loc.west != null) ? (+loc.east + +loc.west) / 2 : NaN)
+              );
               if (isFinite(lat) && isFinite(lon)) {
+                let title = (p.title || p.name || p.place_name || p.object_title || '').trim();
+                if (!title && (p.urlhtml || p.url)) {
+                  const slugM = String(p.urlhtml || p.url).match(/\/\d+(?:\/[a-z]{2,3})?\/([^/?#]+)/i);
+                  if (slugM && slugM[1]) {
+                    try { title = decodeURIComponent(slugM[1]).replace(/[-_]+/g, ' ').trim(); } catch (e) {}
+                  }
+                }
+                const locParts = [loc.place, loc.city, loc.state, loc.country]
+                  .filter(Boolean)
+                  .filter((v, idx, a) => a.indexOf(v) === idx);
                 res.push({
                   source: 'wm',
-                  title: p.title || `Объект #${p.id}`,
-                  subtitle: p.subtitle || (p.location ? [p.location.city, p.location.country].filter(Boolean).join(', ') : 'Wikimapia'),
+                  title: title || `Объект #${p.id}`,
+                  subtitle: p.subtitle || locParts.join(', ') || 'Wikimapia',
                   lat,
                   lon,
                   wmId: p.id,
@@ -10957,7 +11250,15 @@ el('button', {
       triggerSearchInatAutocomplete(val);
       clearTimeout(searchDebounceTimer);
 
-      if (searchSource !== 'tags' && val.trim().length >= 2) {
+      if (searchSource === 'wm-cats') {
+        stopSearchStatusTimer();
+        renderSearchStatusBar({
+          mode: navigator.onLine === false ? 'warn' : 'loading',
+          text: navigator.onLine === false
+            ? '📡 Нет подключения к интернету…'
+            : (val.trim() ? 'Поиск категорий Wikimapia…' : 'Загрузка категорий Wikimapia…')
+        });
+      } else if (searchSource !== 'tags' && val.trim().length >= 2) {
         stopSearchStatusTimer();
         renderSearchStatusBar({
           mode: navigator.onLine === false ? 'warn' : 'loading',
@@ -10971,7 +11272,7 @@ el('button', {
 
       searchDebounceTimer = setTimeout(() => {
         executeSearch(val);
-      }, 350);
+      }, searchSource === 'wm-cats' ? 280 : 350);
     };
 
     btnClear.onclick = () => {
@@ -11017,6 +11318,7 @@ el('button', {
     // Переключение вкладок поиска со свайпом и прокруткой в фокус
     (modalSearch ? modalSearch.querySelectorAll('.search-tab-btn') : document.querySelectorAll('.search-tab-btn')).forEach(tabBtn => {
       tabBtn.onclick = () => {
+        cancelPendingSearch();
         const scope = modalSearch || document;
         scope.querySelectorAll('.search-tab-btn').forEach(b => b.classList.remove('active'));
         tabBtn.classList.add('active');
@@ -11028,6 +11330,14 @@ el('button', {
         if (searchSource === 'inat') {
           if (inatToolbar) inatToolbar.hidden = false;
           inputSearch.placeholder = 'Растения, грибы, птицы (рус / лат)…';
+        } else if (searchSource === 'wm-cats') {
+          if (inatToolbar) inatToolbar.hidden = true;
+          if (autoWrap) autoWrap.hidden = true;
+          inputSearch.placeholder = 'Поиск категорий Wikimapia (школа, парк, завод)…';
+        } else if (searchSource === 'tags') {
+          if (inatToolbar) inatToolbar.hidden = true;
+          if (autoWrap) autoWrap.hidden = true;
+          inputSearch.placeholder = 'Фильтр по сохранённым тегам…';
         } else {
           if (inatToolbar) inatToolbar.hidden = true;
           if (autoWrap) autoWrap.hidden = true;
