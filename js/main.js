@@ -1458,7 +1458,7 @@ function isAnalysisItemEnabled(id, toCfg) {
   }
 
   // Расширенный контроллер слоев с поддержкой категорий
-  function syncLayersControlExtras(containerOverride) {
+  function syncLayersControlExtras(containerOverride, skipQuickSwap = false) {
     const lcContainer = containerOverride || (layersControl && layersControl._container);
     if (!lcContainer) return;
 
@@ -1504,7 +1504,28 @@ function isAnalysisItemEnabled(id, toCfg) {
         badge.classList.toggle('has-active', cadastreCheckedCount > 0);
       }
     }
-    if (window.updateQuickSwapUI) window.updateQuickSwapUI(); // <-- ДОБАВИТЬ
+
+    const overlaysContainer = lcContainer.querySelector('.leaflet-control-layers-overlays');
+    if (overlaysContainer) {
+      overlaysContainer.querySelectorAll('.wm-layers-group').forEach(grpEl => {
+        const key = grpEl.dataset.groupKey;
+        if (key === 'analysis' || key === 'cadastre') return;
+        const inputs = grpEl.querySelectorAll('.wm-layers-group-items input.leaflet-control-layers-selector');
+        if (!inputs.length) return;
+        const activeCount = Array.from(inputs).filter(i => i.checked).length;
+        const badge = grpEl.querySelector('.wm-layers-group-count');
+        if (!badge) return;
+        if (key === 'wikimapia' && isWikimapiaDisabled && activeCount === 0) {
+          badge.textContent = `(выкл/${inputs.length})`;
+          badge.classList.remove('has-active');
+        } else {
+          badge.textContent = activeCount ? `(${activeCount}/${inputs.length})` : `(${inputs.length})`;
+          badge.classList.toggle('has-active', activeCount > 0);
+        }
+      });
+    }
+
+    if (!skipQuickSwap && window.updateQuickSwapUI) window.updateQuickSwapUI();
   }
   window.syncLayersControlExtras = syncLayersControlExtras;
 
@@ -3865,14 +3886,7 @@ if (!localStorage.getItem('wm_app_profile_v1') && !localStorage.getItem('wm_view
     if (svfLayer && e.layer === svfLayer) {
       syncSvfToolsUI();
     }
-    if (
-      e.layer === audibilityLayer ||
-      e.layer === viewshedLayer ||
-      (svfLayer && e.layer === svfLayer) ||
-      e.layer === osmTracksLayer
-    ) {
-      syncLayersControlExtras();
-    }
+    syncLayersControlExtras(null, true);
     scheduleQuickSwapUIUpdate();
   });
   syncAudibilityToolsUI();
@@ -3969,6 +3983,10 @@ if (!localStorage.getItem('wm_app_profile_v1') && !localStorage.getItem('wm_view
     if (WM.offlineArchives && WM.offlineArchives.handleOverlayToggle) {
       WM.offlineArchives.handleOverlayToggle(e.name, true);
     }
+    if (e.name && e.name.includes('Wikimapia')) {
+      syncWikimapiaControlState();
+    }
+    syncLayersControlExtras(null, true);
     if (WM.appProfiles && WM.appProfiles.notifyUserModified) {
       WM.appProfiles.notifyUserModified();
     }
@@ -4046,6 +4064,10 @@ if (!localStorage.getItem('wm_app_profile_v1') && !localStorage.getItem('wm_view
     if (WM.offlineArchives && WM.offlineArchives.handleOverlayToggle) {
       WM.offlineArchives.handleOverlayToggle(e.name, false);
     }
+    if (e.name && e.name.includes('Wikimapia')) {
+      syncWikimapiaControlState();
+    }
+    syncLayersControlExtras(null, true);
     if (WM.appProfiles && WM.appProfiles.notifyUserModified) {
       WM.appProfiles.notifyUserModified();
     }
@@ -6600,6 +6622,7 @@ if (!localStorage.getItem('wm_app_profile_v1') && !localStorage.getItem('wm_view
   window.addEventListener('wm:dem-change', () => {
     if (isGpsDistEnabled) updateGpsDistVisuals(true);
     if (activeNavTarget) updateNavTargetVisuals();
+    syncLayersControlExtras(null, true);
     updateQuickSwapUI(); // <-- ДОБАВИТЬ
   });
 
