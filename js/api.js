@@ -629,6 +629,15 @@
       }, false, signal);
     },
 
+    nearest(lat, lon, count = 50, signal = null) {
+      return request({
+        function: 'place.getnearest',
+        lat,
+        lon,
+        count: Math.max(1, Math.min(100, Number(count) || 50))
+      }, true, signal);
+    },
+
     categoryBox(b, category, page = 1, isHighPriority = false, signal = null) {
       return request({
         function: 'box',
