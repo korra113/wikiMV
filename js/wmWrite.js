@@ -6,6 +6,7 @@
   const CONFIG_STORAGE_KEY = 'wm_wm_write_config_v1';
   const PROXY_STATE_STORAGE_KEY = 'wm_wm_write_proxy_state_v1';
   const PROXY_FAIL_COOLDOWN_MS = 5 * 60 * 1000;
+  const DIRECT_FAIL_COOLDOWN_MS = 10 * 60 * 1000;
   const MAX_DEBUG_LOGS = 60;
 
   const DEFAULT_YANDEX_PROXY = 'https://functions.yandexcloud.net/d4e100u26krnn0mkl3ma';
@@ -64,7 +65,9 @@
     preferred: 'yandex', // В РФ Cloudflare заблокирован, поэтому стартуем с Yandex
     failedAt: { yandex: 0, cf: 0 },
     lastError: { yandex: '', cf: '' },
-    lastUsed: ''
+    lastUsed: '',
+    directFailedAt: 0,
+    directLastError: ''
   };
   const debugLogs = [];
 
@@ -86,7 +89,9 @@
               yandex: String(parsed.lastError?.yandex || ''),
               cf: String(parsed.lastError?.cf || '')
             },
-            lastUsed: String(parsed.lastUsed || '')
+            lastUsed: String(parsed.lastUsed || ''),
+            directFailedAt: Number(parsed.directFailedAt) || 0,
+            directLastError: String(parsed.directLastError || '')
           };
         }
       }
@@ -105,8 +110,28 @@
       preferred: 'yandex',
       failedAt: { yandex: 0, cf: 0 },
       lastError: { yandex: '', cf: '' },
-      lastUsed: ''
+      lastUsed: '',
+      directFailedAt: 0,
+      directLastError: ''
     };
+    saveProxyHealth();
+  }
+
+  function isDirectInCooldown() {
+    return !!(proxyHealth.directFailedAt && (Date.now() - proxyHealth.directFailedAt < DIRECT_FAIL_COOLDOWN_MS));
+  }
+
+  function markDirectSuccess() {
+    if (proxyHealth.directFailedAt || proxyHealth.directLastError) {
+      proxyHealth.directFailedAt = 0;
+      proxyHealth.directLastError = '';
+      saveProxyHealth();
+    }
+  }
+
+  function markDirectFailed(errMsg) {
+    proxyHealth.directFailedAt = Date.now();
+    proxyHealth.directLastError = String(errMsg || 'Ошибка прямого подключения').slice(0, 140);
     saveProxyHealth();
   }
 
@@ -670,7 +695,7 @@
       let hadCookie = false;
       try {
         const reqHeaders = { ...(headers || {}) };
-        if (!Object.keys(reqHeaders).some(k => k.toLowerCase() === 'user-agent') && config.userAgent) {
+        if (!viaProxy && !Object.keys(reqHeaders).some(k => k.toLowerCase() === 'user-agent') && config.userAgent) {
           reqHeaders['User-Agent'] = config.userAgent;
         }
         const isLoginEndpoint = /[?&]function=user\.login(?:&|$)/i.test(String(url || ''));
@@ -679,6 +704,8 @@
         hadCookie = !!(cookieHeaderKey && reqHeaders[cookieHeaderKey]);
 
         if (viaProxy) {
+          const uaKey = Object.keys(reqHeaders).find(k => k.toLowerCase() === 'user-agent');
+          if (uaKey) delete reqHeaders[uaKey];
           if (cookieHeaderKey) {
             if (!Object.keys(reqHeaders).some(k => k.toLowerCase() === 'x-wm-cookie')) {
               reqHeaders['X-WM-Cookie'] = reqHeaders[cookieHeaderKey];
@@ -731,7 +758,8 @@
             if (
               ctVal.includes('application/x-www-form-urlencoded') &&
               typeof body === 'string' &&
-              capacitorDataType !== 'text'
+              capacitorDataType !== 'text' &&
+              !viaProxy
             ) {
               const obj = {};
               const sp = new URLSearchParams(body);
@@ -740,6 +768,9 @@
               }
               reqOpts.data = obj;
               reqOpts.dataType = 'object';
+            } else if (typeof body === 'string' && !reqOpts.dataType) {
+              reqOpts.dataType = 'text';
+              reqOpts.data = body;
             } else {
               reqOpts.data = body;
             }
@@ -926,17 +957,52 @@
     }
   }
 
+  function isDirectFallbackResponse(res, reqOpts = {}) {
+    if (!res) return true;
+    if (res.status === 0 || res.status >= 500 || res.status === 403 || res.status === 429) return true;
+    const raw = typeof res.rawText === 'string' ? res.rawText.trim() : '';
+    if (!raw && res.status === 200 && !reqOpts.allowEmpty) return true;
+    const json = safeParseJson(raw);
+    if (json && !Array.isArray(json)) {
+      const dbgCode = Number(json.debug?.code);
+      const dbgMsg = String(json.debug?.message || '');
+      if (dbgCode === 2001 || dbgCode === 403 || /token\s+missing|not\s+allowed/i.test(dbgMsg)) {
+        return true;
+      }
+      if (Number(json.code) === 403) return true;
+    }
+    return false;
+  }
+
   async function requestWithWmTransport(reqOpts) {
     const mode = config.proxyMode || 'auto';
     const hasNative = isCapacitorRuntime();
     const minReqTimeout = Number(reqOpts.minTimeoutMs) || 0;
     const baseTimeout = Math.max(2000, minReqTimeout, Number(reqOpts.timeoutMs || config.timeoutMs) || DEFAULT_CONFIG.timeoutMs);
+    const allowProxyFallback = (mode === 'auto') && !reqOpts.noProxyFallback;
 
-    // В APK в режиме 'auto' работаем строго напрямую без прокси (как указано в настройках).
-    // Прокси в APK используются только если пользователь явно выбрал 'proxy' / 'yandex' / 'cf'.
-    const tryDirect = (mode === 'direct') || (mode === 'auto' && hasNative && !reqOpts.forceProxy);
+    const tryDirect = (mode === 'direct') || (mode === 'auto' && hasNative && !reqOpts.forceProxy && !isDirectInCooldown());
+    let directFallbackRes = null;
+    let directFallbackErr = null;
+
     if (tryDirect) {
-      return await httpRequest({ ...reqOpts, timeoutMs: baseTimeout, viaProxy: false });
+      try {
+        const res = await httpRequest({ ...reqOpts, timeoutMs: baseTimeout, viaProxy: false });
+        if (!allowProxyFallback || !isDirectFallbackResponse(res, reqOpts)) {
+          markDirectSuccess();
+          return res;
+        }
+        directFallbackRes = res;
+        const json = safeParseJson(res.rawText);
+        const reason = (json && json.debug && json.debug.message) || `HTTP ${res.status}`;
+        markDirectFailed(reason);
+      } catch (err) {
+        if (!allowProxyFallback || (reqOpts.noRetryOnTimeout && err && err.isTimeout)) {
+          throw err;
+        }
+        directFallbackErr = err;
+        markDirectFailed(err && err.message ? err.message : 'Сбой прямого запроса');
+      }
     }
 
     const candidates = getProxyCandidates(mode === 'auto' ? 'proxy' : mode);
@@ -1118,6 +1184,7 @@
           headers: hdrs,
           credentials: 'same-origin',
           timeoutMs: logoutTimeout,
+          allowEmpty: true,
           skipPreCookieClear: true,
           forceClearNativeCookies: true
         });
@@ -1210,10 +1277,20 @@
           throw new Error(data.message || `Ошибка авторизации (code ${data.code})`);
         }
 
-        const extracted = extractCookiesFromResponse(res.headers, data);
+        let extracted = extractCookiesFromResponse(res.headers, data);
         if ((!extracted.uid || !extracted.pwh) && res.nativeCookies && typeof res.nativeCookies === 'object') {
           if (!extracted.uid && res.nativeCookies.uid) extracted.uid = String(res.nativeCookies.uid).trim();
           if (!extracted.pwh && res.nativeCookies.pwh) extracted.pwh = String(res.nativeCookies.pwh).trim();
+        }
+        if ((!extracted.uid || !extracted.pwh) && hasNativeHttp && !res._viaProxy && config.proxyMode === 'auto') {
+          markDirectFailed('Не удалось получить uid/pwh при прямом входе');
+          const proxyRes = await attemptLogin({ forceProxy: true });
+          const proxyData = safeParseJson(proxyRes.rawText);
+          if (proxyData && !proxyData.debug?.code && !proxyData.error && (proxyData.code == null || Number(proxyData.code) === 200 || Number(proxyData.code) === 1)) {
+            res = proxyRes;
+            data = proxyData;
+            extracted = extractCookiesFromResponse(proxyRes.headers, proxyData);
+          }
         }
         if (extracted.uid && extracted.pwh) {
           const displayName = (data && (data.userName || data.username || data.login || data.name || (data.user && data.user.name))) || cleanUser;
@@ -1500,7 +1577,10 @@
     if (!Array.isArray(data) && data.debug && data.debug.code) {
       const msg = data.debug.message || `Ошибка фотосервера (${data.debug.code})`;
       const err = new Error(msg);
-      if (Number(data.debug.code) === 403 || /auth|login|denied/i.test(msg)) err.authError = true;
+      const dbgCode = Number(data.debug.code);
+      err.debugCode = dbgCode;
+      err.apiError = true;
+      if (dbgCode === 403 || dbgCode === 2001 || /auth|login|denied|token/i.test(msg)) err.authError = true;
       throw err;
     }
 
@@ -1580,8 +1660,12 @@
 
     const fileBytes = new Uint8Array(await compressed.blob.arrayBuffer());
     const hasNativeHttp = isCapacitorRuntime();
+    const uploadMode = config.proxyMode || 'auto';
+    const allowProxyFallback = (uploadMode === 'auto') && !opts.noProxyFallback;
+    const shouldTryDirectNative = hasNativeHttp && ((uploadMode === 'direct') || (uploadMode === 'auto' && !isDirectInCooldown()));
 
-    if (hasNativeHttp) {
+    let lastDirectErr = null;
+    if (shouldTryDirectNative) {
       await syncNativeCookies(session.uid, session.pwh);
       const fileBase64 = uint8ToBase64(fileBytes);
 
@@ -1592,9 +1676,7 @@
         ...(uploaderUrlHttp !== uploaderUrlHttps ? [{ url: uploaderUrlHttp, field: 'files[]' }] : [])
       ];
 
-      let lastErr = null;
       for (const tgt of uploadTargets) {
-        // 1) CapacitorHttp dataType: 'formData' с форматом boundary как в native-bridge.ts
         const tsBoundary = `--${Date.now()}${Math.floor(Math.random() * 1000)}`;
         try {
           const resForm = await httpRequest({
@@ -1619,13 +1701,21 @@
             ],
             timeoutMs: opts.timeoutMs
           });
-          return parsePhotoUploadResponse(resForm);
+          const parsed = parsePhotoUploadResponse(resForm);
+          markDirectSuccess();
+          return parsed;
         } catch (err) {
-          if (err && (err.authError || err.photoErrorCode)) throw err;
-          lastErr = err;
+          if (err && err.photoErrorCode) throw err;
+          lastDirectErr = err;
+          if (err && err.authError) {
+            if (allowProxyFallback) {
+              markDirectFailed(err.message);
+              break;
+            }
+            throw err;
+          }
         }
 
-        // 2) Нативный multipart-буфер через dataType: 'file' (boundary как в WMPhotoUploader.java)
         const rawBoundary = '------------------------WmModB' + Date.now();
         const bodyBytes = buildMultipartBinaryPayload(tgt.field, 'photo.jpg', 'image/jpeg', fileBytes, rawBoundary);
         try {
@@ -1643,49 +1733,58 @@
             capacitorDataType: 'file',
             timeoutMs: opts.timeoutMs
           });
-          return parsePhotoUploadResponse(resRaw);
+          const parsed = parsePhotoUploadResponse(resRaw);
+          markDirectSuccess();
+          return parsed;
         } catch (err) {
-          if (err && (err.authError || err.photoErrorCode)) throw err;
-          lastErr = err;
+          if (err && err.photoErrorCode) throw err;
+          lastDirectErr = err;
+          if (err && err.authError) {
+            if (allowProxyFallback) {
+              markDirectFailed(err.message);
+              break;
+            }
+            throw err;
+          }
         }
       }
 
-      // 3) Фолбэк на нативный fetch (если в сборке включён CapacitorHttp fetch-patch)
-      try {
-        const fd = new FormData();
-        fd.append('files[]', compressed.blob, 'photo.jpg');
-        const ctl = new AbortController();
-        const t = setTimeout(() => ctl.abort(), Number(opts.timeoutMs || config.timeoutMs) || DEFAULT_CONFIG.timeoutMs);
+      if (!allowProxyFallback) {
         try {
-          const fetchRes = await fetch(uploaderUrlHttps, {
-            method: 'POST',
-            body: fd,
-            credentials: 'include',
-            signal: ctl.signal
-          });
-          const rawText = await fetchRes.text();
-          pushDebugLog({
-            action: 'Загрузка фото',
-            method: 'POST',
-            url: sanitizeUrlForLog(uploaderUrlHttps),
-            transport: 'fetch(fallback)',
-            status: fetchRes.status,
-            raw: rawText
-          });
-          return parsePhotoUploadResponse({ status: fetchRes.status, ok: fetchRes.ok, rawText });
-        } finally {
-          clearTimeout(t);
+          const fd = new FormData();
+          fd.append('files[]', compressed.blob, 'photo.jpg');
+          const ctl = new AbortController();
+          const t = setTimeout(() => ctl.abort(), Number(opts.timeoutMs || config.timeoutMs) || DEFAULT_CONFIG.timeoutMs);
+          try {
+            const fetchRes = await fetch(uploaderUrlHttps, {
+              method: 'POST',
+              body: fd,
+              credentials: 'include',
+              signal: ctl.signal
+            });
+            const rawText = await fetchRes.text();
+            pushDebugLog({
+              action: 'Загрузка фото',
+              method: 'POST',
+              url: sanitizeUrlForLog(uploaderUrlHttps),
+              transport: 'fetch(fallback)',
+              status: fetchRes.status,
+              raw: rawText
+            });
+            return parsePhotoUploadResponse({ status: fetchRes.status, ok: fetchRes.ok, rawText });
+          } finally {
+            clearTimeout(t);
+          }
+        } catch (fetchErr) {
+          if (fetchErr && (fetchErr.authError || fetchErr.photoErrorCode)) throw fetchErr;
         }
-      } catch (fetchErr) {
-        if (fetchErr && (fetchErr.authError || fetchErr.photoErrorCode)) throw fetchErr;
+        throw lastDirectErr || new Error('Не удалось загрузить фото на сервер');
       }
 
-      throw lastErr || new Error('Не удалось загрузить фото на сервер');
+      markDirectFailed(lastDirectErr && lastDirectErr.message ? lastDirectErr.message : 'Сбой прямой загрузки фото');
     }
 
-    // Обычный браузер (WebView/PWA) с поддержкой прокси Yandex ⇄ CF
-    const browserMode = config.proxyMode || 'auto';
-    if (browserMode === 'direct') {
+    if (uploadMode === 'direct') {
       const fd = new FormData();
       fd.append('files[]', compressed.blob, 'photo.jpg');
       const res = await httpRequest({
@@ -1701,9 +1800,9 @@
       return parsePhotoUploadResponse(res);
     }
 
-    const proxyCandidates = getProxyCandidates(browserMode === 'auto' ? 'proxy' : browserMode);
+    const proxyCandidates = getProxyCandidates(uploadMode === 'auto' ? 'proxy' : uploadMode);
     if (!proxyCandidates.length) {
-      throw new Error('Не настроены URL прокси-серверов (Yandex / Cloudflare)');
+      throw lastDirectErr || new Error('Не настроены URL прокси-серверов (Yandex / Cloudflare)');
     }
 
     const browserTargets = [
@@ -1719,21 +1818,43 @@
       const attemptTimeout = baseTimeout;
 
       for (const tgt of browserTargets) {
-        const fd = new FormData();
-        fd.append(tgt.field, compressed.blob, 'photo.jpg');
+        const proxiedUrl = buildProxiedUrl(p.url, tgt.url);
         try {
-          const res = await httpRequest({
-            method: 'POST',
-            url: buildProxiedUrl(p.url, tgt.url),
-            action: 'Загрузка фото',
-            headers: { 'Cookie': getCookieHeader() },
-            browserFormData: fd,
-            isBinary: true,
-            credentials: 'omit',
-            timeoutMs: attemptTimeout,
-            viaProxy: true,
-            proxyId: p.id
-          });
+          let res;
+          if (hasNativeHttp) {
+            const rawBoundary = '------------------------WmModB' + Date.now();
+            const bodyBytes = buildMultipartBinaryPayload(tgt.field, 'photo.jpg', 'image/jpeg', fileBytes, rawBoundary);
+            res = await httpRequest({
+              method: 'POST',
+              url: proxiedUrl,
+              action: 'Загрузка фото',
+              headers: {
+                'Content-Type': `multipart/form-data; boundary=${rawBoundary}`,
+                'Cookie': getCookieHeader()
+              },
+              body: bodyBytes,
+              isBinary: true,
+              capacitorDataType: 'file',
+              timeoutMs: attemptTimeout,
+              viaProxy: true,
+              proxyId: p.id
+            });
+          } else {
+            const fd = new FormData();
+            fd.append(tgt.field, compressed.blob, 'photo.jpg');
+            res = await httpRequest({
+              method: 'POST',
+              url: proxiedUrl,
+              action: 'Загрузка фото',
+              headers: { 'Cookie': getCookieHeader() },
+              browserFormData: fd,
+              isBinary: true,
+              credentials: 'omit',
+              timeoutMs: attemptTimeout,
+              viaProxy: true,
+              proxyId: p.id
+            });
+          }
           if (isProxyFailoverResponse(res)) {
             const proxyErr = new Error(`Прокси ${p.name} вернул HTTP ${res.status}`);
             markProxyFailed(p.id, proxyErr.message, proxyCandidates);
@@ -1750,12 +1871,47 @@
             markProxyFailed(p.id, err.message, proxyCandidates);
             break; // Сетевой сбой / таймаут — переходим ко второму прокси
           }
-          // Ошибка multipart/пустое тело (например, если прокси повредил бинарный body) — пробуем следующий вариант/прокси
+          if (hasNativeHttp && err && (err.boundaryError || err.emptyBody)) {
+            try {
+              const fd = new FormData();
+              fd.append(tgt.field, compressed.blob, 'photo.jpg');
+              const ctl = new AbortController();
+              const t = setTimeout(() => ctl.abort(), attemptTimeout);
+              try {
+                const fetchRes = await fetch(proxiedUrl, {
+                  method: 'POST',
+                  headers: { 'X-WM-Cookie': getCookieHeader() },
+                  body: fd,
+                  credentials: 'omit',
+                  signal: ctl.signal
+                });
+                const rawText = await fetchRes.text();
+                pushDebugLog({
+                  action: 'Загрузка фото',
+                  method: 'POST',
+                  url: sanitizeUrlForLog(proxiedUrl),
+                  transport: `fetch(proxy:${p.id})`,
+                  status: fetchRes.status,
+                  viaProxy: true,
+                  proxyId: p.id,
+                  raw: rawText
+                });
+                const parsedFetch = parsePhotoUploadResponse({ status: fetchRes.status, ok: fetchRes.ok, rawText });
+                markProxySuccess(p.id);
+                return parsedFetch;
+              } finally {
+                clearTimeout(t);
+              }
+            } catch (fetchErr) {
+              if (fetchErr && (fetchErr.authError || fetchErr.photoErrorCode)) throw fetchErr;
+              lastBrowserErr = fetchErr;
+            }
+          }
         }
       }
     }
 
-    throw lastBrowserErr || new Error('Не удалось загрузить фото на сервер через прокси');
+    throw lastBrowserErr || lastDirectErr || new Error('Не удалось загрузить фото на сервер через прокси');
   }
 
   async function upload_photos(objectId, files, onProgress = null, opts = {}) {
@@ -2179,7 +2335,10 @@
       if (data.debug && data.debug.code) {
         const msg = data.debug.message || `Ошибка API (${data.debug.code})`;
         const err = new Error(msg);
-        if (Number(data.debug.code) === 403 || /auth|login|permission/i.test(msg)) err.authError = true;
+        const dbgCode = Number(data.debug.code);
+        err.debugCode = dbgCode;
+        err.apiError = true;
+        if (dbgCode === 403 || /auth|login|permission/i.test(msg)) err.authError = true;
         throw err;
       }
       if (data.error) {
@@ -2255,7 +2414,7 @@
             const boundary = '----WMPlaceBoundary' + Date.now().toString(16) + Math.random().toString(16).slice(2);
             headers['Content-Type'] = `multipart/form-data; boundary=${boundary}`;
             body = buildMultipartFieldsBody(curParams, boundary);
-            capacitorDataType = null;
+            capacitorDataType = 'text';
           }
 
           const res = await requestWithWmTransport({
@@ -2273,7 +2432,7 @@
           return parseUpdatePlaceResponse(res);
         } catch (err) {
           lastErr = err;
-          if (err.authError) throw err;
+          if (err.authError || err.apiError) throw err;
           if (err.isTimeout) {
             const recovered = await verifyPlaceUpdateAfterTimeout({
               isEdit,
@@ -2377,6 +2536,7 @@
             'Cookie': getCookieHeader()
           },
           body: bodyStr,
+          capacitorDataType: 'text',
           timeoutMs: opts.timeoutMs,
           minTimeoutMs: 30000,
           isWrite: true,
@@ -2525,7 +2685,9 @@
     if (problemsBox) {
       const isApk = isCapacitorRuntime();
       const mode = config.proxyMode || 'auto';
-      const modeLabel = (isApk && mode === 'auto') ? 'auto (напрямую)' : mode;
+      const modeLabel = (isApk && mode === 'auto')
+        ? (isDirectInCooldown() ? 'auto (direct → прокси)' : 'auto (direct + прокси)')
+        : mode;
       const authLabel = isAuthenticated() ? `🔐 uid: ${session.uid}` : '⚪ Не авторизован';
       const problems = debugLogs.filter(e => e && e.problem);
 
@@ -2639,7 +2801,13 @@
       return;
     }
     if (mode === 'auto' && hasNative) {
-      elStatus.textContent = '📱 APK-режим: напрямую (без прокси)';
+      const candidates = getProxyCandidates('proxy');
+      const active = candidates[0];
+      if (isDirectInCooldown()) {
+        elStatus.textContent = `📱 APK: переключено на прокси ${active ? active.name : ''} (direct недоступен)`;
+      } else {
+        elStatus.textContent = `📱 APK-режим: напрямую с автофолбэком на прокси (${active ? active.name : 'Yandex ⇄ CF'})`;
+      }
       return;
     }
     const candidates = getProxyCandidates(mode === 'auto' ? 'proxy' : mode);
