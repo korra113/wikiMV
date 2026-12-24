@@ -202,7 +202,7 @@
     await Promise.all(tasks);
   }
 
-  async function clearNativeApiCookies(targetUrl = '') {
+  async function clearNativeApiCookies(targetUrl = '', forceClear = false) {
     const CapCookies = getCapCookiesPlugin();
     if (!CapCookies) {
       return { hasAnyCookies: false, hasMatchingAuth: false, cookies: {} };
@@ -234,28 +234,51 @@
     }
     await Promise.all(tasks);
 
-    if (targetUrl && typeof CapCookies.getCookies === 'function') {
-      let cookies = await CapCookies.getCookies({ url: targetUrl }).catch(() => null);
-      if (cookies && typeof cookies === 'object') {
-        const hasSessionLeak = !!(cookies.PHPSESSID || cookies.pw);
-        const hasStaleAuth = (cookies.uid && String(cookies.uid) !== session.uid) || (cookies.pwh && String(cookies.pwh) !== session.pwh);
-        if ((hasSessionLeak || hasStaleAuth) && typeof CapCookies.clearAllCookies === 'function') {
+    const checkUrl = targetUrl || (!isPhotoTarget ? WIKIMAPIA_API_COOKIE_URLS[0] : '');
+    if (checkUrl && typeof CapCookies.getCookies === 'function') {
+      let cookies = await CapCookies.getCookies({ url: checkUrl }).catch(() => null);
+      const safeBefore = (cookies && typeof cookies === 'object') ? cookies : {};
+      const hasAnyBefore = Object.keys(safeBefore).length > 0;
+      const hasSessionLeak = !!(safeBefore.PHPSESSID || safeBefore.pw);
+      const hasStaleAuth =
+        (safeBefore.uid && String(safeBefore.uid) !== session.uid) ||
+        (safeBefore.pwh && String(safeBefore.pwh) !== session.pwh) ||
+        (!isPhotoTarget && (!session.uid || !session.pwh) && hasAnyBefore);
+
+      if ((forceClear || hasSessionLeak || hasStaleAuth) && typeof CapCookies.clearAllCookies === 'function') {
+        for (let attempt = 0; attempt < 5; attempt++) {
           await CapCookies.clearAllCookies().catch(() => {});
-          await applyNativePhotoCookies(CapCookies, session.uid, session.pwh);
-          cookies = await CapCookies.getCookies({ url: targetUrl }).catch(() => ({}));
+          await new Promise(r => setTimeout(r, 70));
+          cookies = await CapCookies.getCookies({ url: checkUrl }).catch(() => ({}));
+          if (!cookies || typeof cookies !== 'object' || Object.keys(cookies).length === 0) {
+            break;
+          }
         }
-        const safeCookies = (cookies && typeof cookies === 'object') ? cookies : {};
-        const hasMatchingAuth = !!(
-          session.uid &&
-          session.pwh &&
-          String(safeCookies.uid || '') === session.uid &&
-          String(safeCookies.pwh || '') === session.pwh
-        );
-        return {
-          hasAnyCookies: Object.keys(safeCookies).length > 0,
-          hasMatchingAuth,
-          cookies: safeCookies
-        };
+        if (session.uid && session.pwh) {
+          await applyNativePhotoCookies(CapCookies, session.uid, session.pwh);
+        }
+        cookies = await CapCookies.getCookies({ url: checkUrl }).catch(() => ({}));
+      }
+
+      const safeCookies = (cookies && typeof cookies === 'object') ? cookies : {};
+      const hasMatchingAuth = !!(
+        session.uid &&
+        session.pwh &&
+        String(safeCookies.uid || '') === session.uid &&
+        String(safeCookies.pwh || '') === session.pwh
+      );
+      return {
+        hasAnyCookies: Object.keys(safeCookies).length > 0,
+        hasMatchingAuth,
+        cookies: safeCookies
+      };
+    }
+
+    if (forceClear && typeof CapCookies.clearAllCookies === 'function') {
+      await CapCookies.clearAllCookies().catch(() => {});
+      await new Promise(r => setTimeout(r, 70));
+      if (session.uid && session.pwh) {
+        await applyNativePhotoCookies(CapCookies, session.uid, session.pwh);
       }
     }
 
@@ -266,8 +289,10 @@
     try {
       const CapCookies = getCapCookiesPlugin();
       if (CapCookies) {
-        await clearNativeApiCookies().catch(() => {});
-        await applyNativePhotoCookies(CapCookies, uid, pwh);
+        await clearNativeApiCookies('', true).catch(() => {});
+        if (uid && pwh && session.uid === String(uid) && session.pwh === String(pwh)) {
+          await applyNativePhotoCookies(CapCookies, uid, pwh);
+        }
       }
     } catch (e) {}
 
@@ -481,7 +506,9 @@
     browserFormData = null,
     responseType = 'text',
     timeoutMs = null,
-    credentials = 'same-origin'
+    credentials = 'same-origin',
+    forceClearNativeCookies = false,
+    skipPreCookieClear = false
   }) {
     const effectiveTimeout = Math.max(2000, Number(timeoutMs || config.timeoutMs) || DEFAULT_CONFIG.timeoutMs);
     const CapHttp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp;
@@ -495,6 +522,8 @@
         if (!Object.keys(reqHeaders).some(k => k.toLowerCase() === 'user-agent') && config.userAgent) {
           reqHeaders['User-Agent'] = config.userAgent;
         }
+        const isLoginEndpoint = /[?&]function=user\.login(?:&|$)/i.test(String(url || ''));
+        const shouldForceClear = !!(forceClearNativeCookies || isLoginEndpoint);
         const cookieHeaderKey = Object.keys(reqHeaders).find(k => k.toLowerCase() === 'cookie');
         if (viaProxy) {
           if (cookieHeaderKey) {
@@ -503,9 +532,11 @@
             }
             delete reqHeaders[cookieHeaderKey];
           }
-        } else {
-          const cookieState = await clearNativeApiCookies(url);
-          if (cookieHeaderKey && cookieState.hasAnyCookies && cookieState.hasMatchingAuth && !cookieState.cookies.PHPSESSID && !cookieState.cookies.pw) {
+        } else if (!skipPreCookieClear) {
+          const cookieState = await clearNativeApiCookies(url, shouldForceClear);
+          if (shouldForceClear && cookieHeaderKey) {
+            delete reqHeaders[cookieHeaderKey];
+          } else if (cookieHeaderKey && cookieState.hasAnyCookies && cookieState.hasMatchingAuth && !cookieState.cookies.PHPSESSID && !cookieState.cookies.pw) {
             delete reqHeaders[cookieHeaderKey];
           }
         }
@@ -562,7 +593,9 @@
         }
 
         const res = await CapHttp.request(reqOpts);
-        await clearNativeApiCookies(url).catch(() => {});
+        if (!viaProxy) {
+          await clearNativeApiCookies(url, shouldForceClear).catch(() => {});
+        }
         const rawText = responseType === 'arraybuffer' || responseType === 'blob'
           ? `[binary ${typeof res.data === 'string' ? res.data.length : 0} b64 chars]`
           : (typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? ''));
@@ -698,7 +731,7 @@
     const hasNative = isCapacitorRuntime();
     const baseTimeout = Math.max(2000, Number(reqOpts.timeoutMs || config.timeoutMs) || DEFAULT_CONFIG.timeoutMs);
 
-    const tryDirectFirst = (mode === 'direct') || (mode === 'auto' && hasNative);
+    const tryDirectFirst = (!reqOpts.forceProxy || mode === 'direct') && ((mode === 'direct') || (mode === 'auto' && hasNative));
     const allowProxyFallback = (mode !== 'direct');
 
     if (tryDirectFirst) {
@@ -838,8 +871,61 @@
   }
 
   // =========================================================================
-  // 1. АВТОРИЗАЦИЯ (получение uid и pwh)
+  // 1. АВТОРИЗАЦИЯ (получение uid и pwh) и ВЫХОД
   // =========================================================================
+  async function logoutRemoteSession(cookieHeaderOverride = '', opts = {}) {
+    const apiKey = resolveApiKey(opts.apiKey);
+    const preferredBase = config.preferHttpForWrite ? config.httpApiUrl : config.apiUrl;
+    const bases = buildApiUrlCandidates(preferredBase);
+    const hasNativeHttp = isCapacitorRuntime();
+    const logoutTimeout = Math.min(Number(opts.timeoutMs || config.timeoutMs) || 8000, 8000);
+
+    const targets = [];
+    for (const base of bases) {
+      const qp = new URLSearchParams();
+      qp.set('function', 'user.logout');
+      qp.set('format', 'json');
+      if (apiKey) qp.set('key', apiKey);
+      targets.push({ url: `${base}?${qp.toString()}`, isApi: true });
+    }
+    targets.push({ url: 'https://wikimapia.org/user/logout/', isApi: false });
+
+    for (const tgt of targets) {
+      try {
+        const hdrs = hasNativeHttp ? { 'User-Agent': config.userAgent } : {};
+        if (cookieHeaderOverride) hdrs['Cookie'] = cookieHeaderOverride;
+        const res = await requestWithWmTransport({
+          method: 'GET',
+          url: tgt.url,
+          headers: hdrs,
+          credentials: 'same-origin',
+          timeoutMs: logoutTimeout,
+          skipPreCookieClear: true,
+          forceClearNativeCookies: true
+        });
+        if (tgt.isApi) {
+          const data = safeParseJson(res.rawText);
+          if (data && !data.debug?.code && (data.code == null || Number(data.code) === 200 || Number(data.code) === 1)) {
+            break;
+          }
+        } else if (res.ok) {
+          break;
+        }
+      } catch (e) {}
+    }
+
+    if (hasNativeHttp) {
+      await clearNativeApiCookies(config.apiUrl, true).catch(() => {});
+    }
+  }
+
+  async function logout(opts = {}) {
+    const prevCookie = getCookieHeader();
+    clearSession();
+    await logoutRemoteSession(prevCookie, opts).catch(() => {});
+    return getSession();
+  }
+
   async function login(username, password, opts = {}) {
     const cleanUser = String(username || '').trim();
     const cleanPass = String(password || '');
@@ -862,16 +948,39 @@
     let browserVerifiedUid = '';
 
     for (const baseUrl of apiBases) {
-      try {
-        const res = await requestWithWmTransport({
-          method: 'GET',
-          url: `${baseUrl}?${queryParams.toString()}`,
-          headers: hasNativeHttp ? { 'User-Agent': config.userAgent } : {},
-          credentials: 'same-origin',
-          timeoutMs: opts.timeoutMs
-        });
+      const loginUrl = `${baseUrl}?${queryParams.toString()}`;
+      const attemptLogin = (extraOpts = {}) => requestWithWmTransport({
+        method: 'GET',
+        url: loginUrl,
+        headers: hasNativeHttp ? { 'User-Agent': config.userAgent } : {},
+        credentials: 'same-origin',
+        timeoutMs: opts.timeoutMs,
+        forceClearNativeCookies: true,
+        ...extraOpts
+      });
 
-        const data = safeParseJson(res.rawText);
+      try {
+        let res = await attemptLogin();
+        let data = safeParseJson(res.rawText);
+
+        if (data && Number(data.code) === 401 && /already\s+logged\s+in/i.test(String(data.message || ''))) {
+          await logoutRemoteSession(getCookieHeader(), { apiKey, timeoutMs: opts.timeoutMs }).catch(() => {});
+          if (hasNativeHttp) {
+            await clearNativeApiCookies(baseUrl, true).catch(() => {});
+          }
+          res = await attemptLogin();
+          data = safeParseJson(res.rawText);
+
+          if (
+            data &&
+            Number(data.code) === 401 &&
+            /already\s+logged\s+in/i.test(String(data.message || '')) &&
+            config.proxyMode !== 'direct'
+          ) {
+            res = await attemptLogin({ forceProxy: true });
+            data = safeParseJson(res.rawText);
+          }
+        }
         if (data && data.debug && data.debug.code) {
           throw new Error(data.debug.message || `Ошибка API (${data.debug.code})`);
         }
@@ -2196,7 +2305,7 @@
       spoilerAcc._wired = true;
       $('btn-wm-account-login')?.addEventListener('click', () => openLoginModal());
       $('btn-wm-account-logout')?.addEventListener('click', () => {
-        clearSession();
+        logout().catch(() => {});
         if (WM.ui && WM.ui.showToast) WM.ui.showToast('🚪 Вы вышли из аккаунта Wikimapia');
       });
       $('btn-wm-account-logs')?.addEventListener('click', openLogModal);
@@ -2262,6 +2371,7 @@
     clearDebugLogs: () => { debugLogs.length = 0; },
 
     login,
+    logout,
     upload_photo,
     uploadPhoto: upload_photo,
     upload_photos,
