@@ -7017,7 +7017,7 @@ function getExtraWeatherForDate(targetDate, isToday, refLat, refLng) {
         isDanger = true;
         hasProblem = true;
       } else if (stats.remaining <= 10) {
-        newText = `⚠️ Лимит: ${stats.remaining}/${stats.limit}`;
+        newText = `🔑 Лимит: ${stats.remaining}/${stats.limit}`;
         isDanger = true;
         hasProblem = true;
       } else {
@@ -8047,7 +8047,7 @@ function getExtraWeatherForDate(targetDate, isToday, refLat, refLng) {
     const setPhotoErrorStatus = (errMsg) => {
       statusLine.hidden = false;
       statusLine.className = 'wm-upload-status error';
-      statusLine.textContent = `⚠️ ${errMsg} `;
+      statusLine.textContent = `ℹ️ ${errMsg} `;
       if (writeApi && writeApi.openLogModal) {
         statusLine.append(el('button', {
           type: 'button',
@@ -8566,7 +8566,7 @@ el('button', {
         commentTimer = 0;
         statusEl.hidden = false;
         statusEl.className = 'wm-upload-status error';
-        statusEl.textContent = `⚠️ ${err.message || 'Ошибка публикации'} `;
+        statusEl.textContent = `ℹ️ ${err.message || 'Ошибка публикации'} `;
         if (writeApi && writeApi.openLogModal) {
           statusEl.append(el('button', {
             type: 'button',
@@ -15319,12 +15319,13 @@ el('button', {
     let curBusyMsg = '';
     const busyStartAt = Date.now();
 
-    const setStatus = (msg, isErr = false) => {
+    const setStatus = (msg, mode = false) => {
       if (!statusEl) return;
+      const cls = mode === 'info' ? ' is-info' : (mode ? ' error' : '');
       statusEl.hidden = !msg;
-      statusEl.className = 'wm-upload-status' + (isErr ? ' error' : '');
-      statusEl.textContent = msg ? (isErr ? `${msg} ` : msg) : '';
-      if (isErr && msg && WM.wmWrite && WM.wmWrite.openLogModal) {
+      statusEl.className = 'wm-upload-status' + cls;
+      statusEl.textContent = msg ? ((mode === true || mode === 'info') ? `${msg} ` : msg) : '';
+      if ((mode === true || mode === 'info') && msg && WM.wmWrite && WM.wmWrite.openLogModal) {
         statusEl.append(el('button', {
           type: 'button',
           class: 'wm-status-log-link',
@@ -15416,26 +15417,20 @@ el('button', {
     }
 
     const origSubmitText = submitBtn ? submitBtn.textContent : 'Сохранить';
-    if (submitBtn) {
-      submitBtn.disabled = true;
-      submitBtn.classList.add('is-busy');
-    }
-    if (cancelBtn) cancelBtn.disabled = true;
-    if (editPolyBtn) editPolyBtn.disabled = true;
-    if (pickCenterBtn) pickCenterBtn.disabled = true;
-    if (addPhotoBtn) addPhotoBtn.disabled = true;
+    let nextSubmitText = origSubmitText;
 
-    setBusyStage(
-      peState.mode === 'edit' ? 'Отправка изменений на сервер Wikimapia…' : 'Создание объекта на сервере Wikimapia…',
-      peState.mode === 'edit' ? 'Сохранение…' : 'Создание…'
-    );
-    busyTimerId = setInterval(() => paintBusyStatus(null), 1000);
+    const lockPeControls = (locked) => {
+      if (submitBtn) {
+        submitBtn.disabled = locked;
+        submitBtn.classList.toggle('is-busy', locked);
+      }
+      if (cancelBtn) cancelBtn.disabled = locked;
+      if (editPolyBtn) editPolyBtn.disabled = locked;
+      if (pickCenterBtn) pickCenterBtn.disabled = locked;
+      if (addPhotoBtn) addPhotoBtn.disabled = locked;
+    };
 
-    try {
-      const saveRes = (peState.mode === 'edit' && peState.placeId > 0)
-        ? await WM.wmWrite.edit_place(peState.placeId, payload)
-        : await WM.wmWrite.create_place(payload);
-
+    const finalizeSavedPlace = async (saveRes) => {
       const savedId = Number(saveRes && saveRes.id) || peState.placeId;
       let uploadedCount = 0;
 
@@ -15627,25 +15622,113 @@ el('button', {
         2800
       );
       closePlaceEditor(true);
+    };
+
+    const showTimeoutInfoBanner = (msgText) => {
+      if (!statusEl) return;
+      statusEl.hidden = false;
+      statusEl.className = 'wm-upload-status is-info';
+      statusEl.textContent = `⏳ ${msgText} `;
+      if (WM.wmWrite && typeof WM.wmWrite.verifyPlaceUpdateAfterTimeout === 'function') {
+        statusEl.append(el('button', {
+          type: 'button',
+          class: 'wm-status-log-link',
+          text: '🔍 Проверить появление',
+          onclick: async () => {
+            if (!peState) return;
+            lockPeControls(true);
+            clearInterval(busyTimerId);
+            setBusyStage('Поиск созданного объекта на сервере Wikimapia…', 'Проверка…');
+            busyTimerId = setInterval(() => paintBusyStatus(null), 1000);
+            try {
+              const recovered = await WM.wmWrite.verifyPlaceUpdateAfterTimeout({
+                isEdit: peState.mode === 'edit',
+                placeId: peState.placeId,
+                title,
+                description,
+                polygon: peState.polygon,
+                point: (peState.geomType !== 'polygon' && isFinite(peState.lat) && isFinite(peState.lon)) ? [peState.lat, peState.lon] : null,
+                parentId: peState.parentId,
+                language,
+                immediateFirst: true,
+                onVerifyProgress: ({ attempt, total }) => {
+                  setBusyStage(`Поиск объекта на сервере Wikimapia (${attempt}/${total})…`, `Проверка ${attempt}/${total}…`);
+                }
+              });
+              if (recovered) {
+                await finalizeSavedPlace(recovered);
+              } else {
+                showTimeoutInfoBanner('Объект пока не появился в поиске/карте (индекс Wikimapia обновляется с задержкой). Подождите 10–20 сек и проверьте снова или посмотрите профиль.');
+                showToast('ℹ️ Объект пока не виден в индексе карты', 2600);
+              }
+            } catch (verErr) {
+              showTimeoutInfoBanner((verErr && verErr.message) || 'Не удалось проверить статус на сервере');
+            } finally {
+              clearInterval(busyTimerId);
+              busyTimerId = 0;
+              lockPeControls(false);
+              if (submitBtn) submitBtn.textContent = nextSubmitText;
+            }
+          }
+        }));
+      }
+      if (WM.wmWrite && WM.wmWrite.openLogModal) {
+        statusEl.append(' ', el('button', {
+          type: 'button',
+          class: 'wm-status-log-link',
+          text: '📋 Логи',
+          onclick: () => WM.wmWrite.openLogModal()
+        }));
+      }
+    };
+
+    lockPeControls(true);
+
+    setBusyStage(
+      peState.mode === 'edit' ? 'Отправка изменений на сервер Wikimapia…' : 'Создание объекта на сервере Wikimapia…',
+      peState.mode === 'edit' ? 'Сохранение…' : 'Создание…'
+    );
+    busyTimerId = setInterval(() => paintBusyStatus(null), 1000);
+
+    try {
+      const saveOpts = {
+        onVerifyProgress: ({ attempt, total }) => {
+          setBusyStage(
+            `Сервер долго отвечает — проверяем, сохранился ли объект (${attempt}/${total})…`,
+            `Проверка ${attempt}/${total}…`
+          );
+        }
+      };
+      const saveRes = (peState.mode === 'edit' && peState.placeId > 0)
+        ? await WM.wmWrite.edit_place(peState.placeId, payload, saveOpts)
+        : await WM.wmWrite.create_place(payload, saveOpts);
+
+      await finalizeSavedPlace(saveRes);
     } catch (err) {
       clearInterval(busyTimerId);
       busyTimerId = 0;
-      setStatus(`⚠️ ${err.message || err}`, true);
-      showToast(`⚠️ ${err.message || 'Ошибка сохранения'}`, 3000);
-      if (err && err.authError) {
-        WM.wmWrite.openLoginModal(() => renderPeAuthSlot());
+      if (err && err.isTimeout) {
+        nextSubmitText = 'Отправить повторно';
+        showTimeoutInfoBanner(err.message || 'Сервер отвечает слишком долго — проверьте карту перед повторной отправкой.');
+        showToast('⏳ Сервер долго отвечает — объект мог уже создаться', 3500);
+        setTimeout(() => {
+          if (WM.loader && typeof WM.loader.loadVisibleNow === 'function') {
+            WM.loader.loadVisibleNow();
+          }
+        }, 12000);
+      } else {
+        setStatus(`ℹ️ ${err.message || err}`, true);
+        showToast(`ℹ️ ${err.message || 'Не удалось сохранить'}`, 3000);
+        if (err && err.authError) {
+          WM.wmWrite.openLoginModal(() => renderPeAuthSlot());
+        }
       }
     } finally {
       if (busyTimerId) clearInterval(busyTimerId);
+      lockPeControls(false);
       if (submitBtn) {
-        submitBtn.disabled = false;
-        submitBtn.classList.remove('is-busy');
-        submitBtn.textContent = origSubmitText;
+        submitBtn.textContent = nextSubmitText;
       }
-      if (cancelBtn) cancelBtn.disabled = false;
-      if (editPolyBtn) editPolyBtn.disabled = false;
-      if (pickCenterBtn) pickCenterBtn.disabled = false;
-      if (addPhotoBtn) addPhotoBtn.disabled = false;
     }
   }
 
