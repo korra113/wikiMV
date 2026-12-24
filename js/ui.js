@@ -7430,6 +7430,7 @@ function getExtraWeatherForDate(targetDate, isToday, refLat, refLng) {
     const curIso = (cur.lang || (cur.detail && cur.detail.language_iso) || 'ru').toLowerCase();
     if (curIso === targetLang && cur.detail && !cur.loadingLang) return;
 
+    abortPlaceRevalidation();
     cur.lang = targetLang;
     cur.loadingLang = targetLang;
     renderLangsUI();
@@ -8561,6 +8562,177 @@ el('button', {
     if (error) body.append(el('div', { class: 'muted', text: 'Ошибка: ' + error }));
   }
 
+  function setSheetRefreshSpinning(spinning) {
+    const btn = $('sheet-refresh');
+    if (!btn) return;
+    btn.classList.toggle('spinning', !!spinning);
+    btn.disabled = !!spinning;
+  }
+
+  function abortPlaceRevalidation() {
+    if (cur && cur.revalCtl) {
+      try { cur.revalCtl.abort(); } catch (e) {}
+      cur.revalCtl = null;
+    }
+    if (cur) cur.revalidating = false;
+    setSheetRefreshSpinning(false);
+  }
+
+  function diffPlaceDetails(oldD, newD) {
+    const photoKey = (p) => String(
+      p.id || p.photo_id || p.thumbnail_url || p.thumbnailRetina_url || p.big_url || p['1280_url'] || p['960_url'] || ''
+    );
+    const getPhotos = (d) => list(d && d.photos).filter(p => p && (p.thumbnail_url || p['1280_url'] || p.big_url || p['960_url']));
+    const getComments = (d) => list(d && d.comments).filter(c => c && (c.message || c.text));
+    const getTagsSig = (d) => list(d && d.tags).map(t => String((t && (t.id || t.title || t.name)) || '')).join('|');
+    const getLocSig = (d) => {
+      const loc = (d && d.location) || {};
+      return ['country', 'state', 'city', 'place', 'street', 'housenumber']
+        .map(k => (typeof loc[k] === 'string' ? loc[k] : ''))
+        .join('|');
+    };
+
+    const oldPhotos = getPhotos(oldD);
+    const newPhotos = getPhotos(newD);
+    const oldComments = getComments(oldD);
+    const newComments = getComments(newD);
+
+    const photosChanged = oldPhotos.map(photoKey).join('|') !== newPhotos.map(photoKey).join('|');
+    const commentsChanged = oldComments.map(c => String(c.id || `${c.user_id || ''}:${c.date || c.time || ''}:${(c.message || c.text || '').slice(0, 24)}`)).join('|')
+      !== newComments.map(c => String(c.id || `${c.user_id || ''}:${c.date || c.time || ''}:${(c.message || c.text || '').slice(0, 24)}`)).join('|');
+
+    const titleChanged = ((oldD && oldD.title) || '') !== ((newD && newD.title) || '');
+    const descChanged = ((oldD && oldD.description) || '') !== ((newD && newD.description) || '');
+    const tagsChanged = getTagsSig(oldD) !== getTagsSig(newD);
+    const locChanged = getLocSig(oldD) !== getLocSig(newD);
+    const wikiChanged = ((oldD && oldD.wikipedia) || '') !== ((newD && newD.wikipedia) || '');
+
+    return {
+      anyChanged: titleChanged || descChanged || photosChanged || commentsChanged || tagsChanged || locChanged || wikiChanged,
+      photosDiff: newPhotos.length - oldPhotos.length,
+      commentsDiff: newComments.length - oldComments.length
+    };
+  }
+
+  function applyFreshDetailToSheet(obj, fresh, lang, { manual = false } = {}) {
+    if (!cur || !obj || cur.obj.id !== obj.id || cur.lang !== lang || !fresh) return;
+
+    const diff = diffPlaceDetails(cur.detail, fresh);
+    cur.availableLanguages = extractAvailableLanguages(fresh, lang);
+
+    if (!diff.anyChanged) {
+      if (manual) showToast('✅ Данные объекта актуальны');
+      return;
+    }
+
+    cur.detail = fresh;
+    if (fresh.title) {
+      obj.title = fresh.title;
+      $('sheet-title').textContent = fresh.title;
+    }
+
+    if (WM.cache && WM.cache.markVisited) {
+      WM.cache.markVisited(obj.id, fresh);
+    }
+    if (WM.view && WM.view.updateObjectStyle) {
+      WM.view.updateObjectStyle(obj.id);
+    }
+    if (WM.picker && WM.picker.refresh) {
+      WM.picker.refresh();
+    }
+
+    renderLangsUI();
+
+    const activeCommentBox = document.activeElement && document.activeElement.closest('.wm-comment-textarea');
+    const isTypingComment = !!(tab === 'comments' && activeCommentBox && activeCommentBox.value.trim());
+
+    if (!isTypingComment) {
+      const sheetBody = $('sheet-body');
+      const prevScroll = sheetBody ? sheetBody.scrollTop : 0;
+      renderBody();
+      if (sheetBody) sheetBody.scrollTop = prevScroll;
+    }
+
+    if (diff.photosDiff > 0) {
+      showToast(`📸 Найдены новые фото: +${diff.photosDiff}`);
+    } else if (diff.commentsDiff > 0) {
+      showToast(`💬 Новые отзывы: +${diff.commentsDiff}`);
+    } else {
+      showToast(manual ? '✅ Данные объекта обновлены' : '✨ Данные объекта обновлены');
+    }
+  }
+
+  function maybeRevalidatePlace(obj, lang = 'ru') {
+    if (!obj || !cur || cur.obj.id !== obj.id || cur.lang !== lang) return;
+    if (cur.revalidating) return;
+    if (navigator.onLine === false) return;
+    if (WM.isWikimapiaDisabled && WM.isWikimapiaDisabled()) return;
+    if (!WM.api || typeof WM.api.revalidatePlace !== 'function') return;
+
+    const pool = WM.api.getPoolStatus ? WM.api.getPoolStatus() : { isMaster: true, allBlocked: false };
+    if (pool.allBlocked) return;
+
+    let ttlMs = 60 * 1000;
+    if (!pool.isMaster && WM.api.getKeyStats) {
+      const st = WM.api.getKeyStats(pool.key);
+      if (st.remaining <= 10) return;
+      ttlMs = st.remaining <= 30 ? 10 * 60 * 1000 : 3 * 60 * 1000;
+    }
+
+    const ageMs = WM.api.getPlaceCacheAge ? WM.api.getPlaceCacheAge(obj.id, lang) : Infinity;
+    if (ageMs < ttlMs) return;
+
+    abortPlaceRevalidation();
+    const ctl = new AbortController();
+    const seq = (cur.revalSeq = (cur.revalSeq || 0) + 1);
+    cur.revalCtl = ctl;
+    cur.revalidating = true;
+
+    WM.api.revalidatePlace(obj.id, lang, ctl.signal)
+      .then(fresh => {
+        if (!cur || cur.revalSeq !== seq) return;
+        applyFreshDetailToSheet(obj, fresh, lang, { manual: false });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (cur && cur.revalSeq === seq) {
+          cur.revalidating = false;
+          cur.revalCtl = null;
+        }
+      });
+  }
+
+  async function refreshCurrentPlace() {
+    if (!cur || !cur.obj) return;
+    if (navigator.onLine === false) {
+      showToast('📡 Нет подключения к интернету');
+      return;
+    }
+
+    const obj = cur.obj;
+    const lang = cur.lang || 'ru';
+
+    abortPlaceRevalidation();
+    const seq = (cur.revalSeq = (cur.revalSeq || 0) + 1);
+    cur.revalidating = true;
+    setSheetRefreshSpinning(true);
+
+    try {
+      const fresh = await WM.api.place(obj.id, lang, true);
+      if (!cur || cur.revalSeq !== seq) return;
+      applyFreshDetailToSheet(obj, fresh, lang, { manual: true });
+    } catch (err) {
+      if (cur && cur.revalSeq === seq) {
+        showToast(`⚠️ ${(err && err.message) || 'Не удалось обновить данные'}`);
+      }
+    } finally {
+      if (!cur || cur.revalSeq === seq) {
+        if (cur) cur.revalidating = false;
+        setSheetRefreshSpinning(false);
+      }
+    }
+  }
+
   function load(obj, lang = 'ru') {
     cur.error = null;
     cur.loadingLang = lang;
@@ -8568,7 +8740,7 @@ el('button', {
     renderBody();
 
     WM.api.place(obj.id, lang).then(d => {
-      if (cur && cur.obj.id === obj.id) { 
+      if (cur && cur.obj.id === obj.id && cur.lang === lang) { 
         cur.detail = d;
         cur.loadingLang = null;
         cur.lang = lang;
@@ -8591,9 +8763,11 @@ el('button', {
         if (lang !== 'ru' && respIso && respIso !== lang && !d.description) {
           showToast(`Для этого объекта нет описания на выбранном языке`);
         }
+
+        maybeRevalidatePlace(obj, lang);
       }
     }).catch(e => { 
-      if (cur && cur.obj.id === obj.id) { 
+      if (cur && cur.obj.id === obj.id && cur.lang === lang) { 
         cur.error = e.message; 
         cur.loadingLang = null;
         renderLangsUI();
@@ -8631,6 +8805,7 @@ el('button', {
   }
 
   function closeSheet(syncHistory = true) {
+    abortPlaceRevalidation();
     const sheet = $('sheet');
     sheet.style.transform = '';
     sheet.classList.remove('open', 'full', 'mini');
@@ -9163,8 +9338,19 @@ el('button', {
         title: 'Минималистичный вид (просмотр карты)',
         text: '▾'
       });
-      const rightGroup = el('div', { style: 'display:flex; align-items:center; gap:2px;' }, miniBtn, closeBtn);
+      const refreshBtn = el('button', {
+        id: 'sheet-refresh',
+        type: 'button',
+        class: 'icon-btn',
+        title: 'Проверить обновления объекта на Wikimapia',
+        text: '🔄'
+      });
+      const rightGroup = el('div', { style: 'display:flex; align-items:center; gap:2px;' }, refreshBtn, miniBtn, closeBtn);
       sheetHead.append(rightGroup);
+      refreshBtn.onclick = (e) => {
+        e.stopPropagation();
+        refreshCurrentPlace();
+      };
       miniBtn.onclick = (e) => {
         e.stopPropagation();
         setSheetState(sheet.classList.contains('mini') ? 'normal' : 'mini');
@@ -9324,9 +9510,11 @@ el('button', {
         if (curDeltaX < -45) {
           tab = TAB_ORDER[(curIndex + 1) % TAB_ORDER.length];
           renderBody();
+          if (cur && cur.obj && cur.detail) maybeRevalidatePlace(cur.obj, cur.lang || 'ru');
         } else if (curDeltaX > 45) {
           tab = TAB_ORDER[(curIndex - 1 + TAB_ORDER.length) % TAB_ORDER.length];
           renderBody();
+          if (cur && cur.obj && cur.detail) maybeRevalidatePlace(cur.obj, cur.lang || 'ru');
         }
       } else if (isDraggingSheet) {
         const isFull = sheet.classList.contains('full');
@@ -15175,6 +15363,7 @@ el('button', {
     updateManualPdrBtnState, // <-- Экспортируем
     updateRays,
     openPlace(obj, alts) {
+      abortPlaceRevalidation();
       obj.isVisited = true;
       if (WM.cache && WM.cache.markVisited) {
         WM.cache.markVisited(obj.id);
@@ -16626,6 +16815,7 @@ el('button', {
           tab = t;
           if ($('sheet')?.classList.contains('mini')) setSheetState('normal');
           renderBody();
+          if (cur && cur.obj && cur.detail) maybeRevalidatePlace(cur.obj, cur.lang || 'ru');
         }
       };
       $('sheet-close').onclick = closeSheet;
