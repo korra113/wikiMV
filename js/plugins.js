@@ -4446,9 +4446,9 @@
       }
       const ab = window.AndroidBridge;
       if (!abTtsBroken && ab) {
-        const speakFn = typeof ab.ttsSpeak === 'function' ? 'ttsSpeak'
-          : (typeof ab.speakText === 'function' ? 'speakText'
-            : (typeof ab.ttsSpeakJson === 'function' ? 'ttsSpeakJson' : null));
+        const speakFn = typeof ab.ttsSpeakJson === 'function' ? 'ttsSpeakJson'
+          : (typeof ab.ttsSpeak === 'function' ? 'ttsSpeak'
+            : (typeof ab.speakText === 'function' ? 'speakText' : null));
         if (speakFn) {
           return {
             type: 'android-bridge',
@@ -4661,6 +4661,26 @@
           const res = await nb.api.getSupportedVoices();
           raw = Array.isArray(res?.voices) ? res.voices : (Array.isArray(res) ? res : []);
         } else if (nb.type === 'android-bridge' && nb.voicesFn) {
+          if (typeof nb.api.ttsIsReady === 'function' && !nb.api.ttsIsReady() && !signal.aborted) {
+            await new Promise((resolve) => {
+              let done = false;
+              const finish = () => {
+                if (done) return;
+                done = true;
+                clearTimeout(tm);
+                clearInterval(poll);
+                window.removeEventListener('wm:native-tts-ready', finish);
+                signal.removeEventListener('abort', finish);
+                resolve();
+              };
+              const tm = setTimeout(finish, 1800);
+              const poll = setInterval(() => {
+                try { if (nb.api.ttsIsReady()) finish(); } catch (e) { finish(); }
+              }, 100);
+              window.addEventListener('wm:native-tts-ready', finish, { once: true });
+              signal.addEventListener('abort', finish, { once: true });
+            });
+          }
           const res = nb.api[nb.voicesFn]();
           raw = typeof res === 'string' ? JSON.parse(res || '[]') : (Array.isArray(res) ? res : []);
         }
@@ -4729,6 +4749,75 @@
       signal.addEventListener('abort', onAb, { once: true });
     });
 
+    const playAudioBufferChunk = async (arrayBuf, opts = {}, myToken) => {
+      const ctx = ensureAudioCtx();
+      if (!ctx || signal.aborted || myToken !== speechSeq) {
+        return { ok: false, interrupted: !!(signal.aborted || myToken !== speechSeq), error: 'AudioContext unavailable' };
+      }
+      try {
+        if (ctx.state === 'suspended') {
+          await ctx.resume();
+        }
+        const decoded = await ctx.decodeAudioData(arrayBuf);
+        if (signal.aborted || myToken !== speechSeq) {
+          return { ok: false, interrupted: true };
+        }
+        return await new Promise((resolve) => {
+          let settled = false;
+          let maxTimer = null;
+          const src = ctx.createBufferSource();
+          const gain = ctx.createGain();
+          const rate = Math.max(0.5, Math.min(2.0, Number(opts.rate) || 1.0));
+          const volume = Math.max(0, Math.min(1.0, opts.volume != null ? Number(opts.volume) : 1.0));
+          src.buffer = decoded;
+          src.playbackRate.value = rate;
+          gain.gain.value = volume;
+          src.connect(gain);
+          gain.connect(ctx.destination);
+
+          const finish = (interrupted, errorMsg = '') => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(maxTimer);
+            signal.removeEventListener('abort', onAbort);
+            if (activeStopResolver === onStopResolve) activeStopResolver = null;
+            if (activeAudioCleanup === onCleanup) activeAudioCleanup = null;
+            try { src.onended = null; } catch (e) {}
+            if (interrupted || errorMsg) {
+              try { src.stop(); } catch (e) {}
+            }
+            try { src.disconnect(); gain.disconnect(); } catch (e) {}
+            resolve({
+              ok: !interrupted && !errorMsg,
+              interrupted: !!interrupted,
+              error: errorMsg || undefined
+            });
+          };
+
+          const onCleanup = () => {
+            try { src.stop(); } catch (e) {}
+            try { src.disconnect(); gain.disconnect(); } catch (e) {}
+          };
+          const onStopResolve = (interrupted) => finish(interrupted !== false);
+          const onAbort = () => finish(true);
+
+          activeAudioCleanup = onCleanup;
+          activeStopResolver = onStopResolve;
+          signal.addEventListener('abort', onAbort, { once: true });
+
+          src.onended = () => finish(myToken !== speechSeq);
+          const durMs = Math.max(1500, Math.ceil((decoded.duration * 1000) / rate) + 1500);
+          maxTimer = setTimeout(() => finish(false), durMs);
+          src.start(0);
+        });
+      } catch (err) {
+        if (signal.aborted || myToken !== speechSeq) {
+          return { ok: false, interrupted: true };
+        }
+        return { ok: false, error: (err && err.message) || 'AudioContext decode error' };
+      }
+    };
+
     const playAudioUrlChunk = (url, opts = {}, myToken) => {
       const el = ensureSharedAudioEl();
       if (!el || signal.aborted || myToken !== speechSeq) {
@@ -4740,6 +4829,7 @@
         let maxTimer = null;
         let startedPlaying = false;
         let activeFetchCtl = null;
+        let fetchedBuffer = null;
 
         const cleanupListeners = () => {
           clearTimeout(startTimer);
@@ -4807,6 +4897,16 @@
         el.onended = () => finish(myToken !== speechSeq);
         el.onerror = () => {
           if (myToken !== speechSeq || signal.aborted) return finish(true);
+          if (fetchedBuffer && !settled) {
+            settled = true;
+            cleanupListeners();
+            if (activeAudioCleanup === onForceCleanup) activeAudioCleanup = null;
+            if (activeStopResolver === onStopResolve) activeStopResolver = null;
+            try { el.pause(); } catch (e) {}
+            revokeActiveBlobUrl();
+            playAudioBufferChunk(fetchedBuffer.slice(0), opts, myToken).then(resolve);
+            return;
+          }
           finish(false, 'Audio playback error');
         };
 
@@ -4827,25 +4927,31 @@
 
         const startPlay = async () => {
           try {
-            if (opts.fetchRequest) {
+            const hasApkTtsProxy = !!(typeof window !== 'undefined' && window.AndroidBridge && typeof window.AndroidBridge.hasTtsProxy === 'function');
+            if (opts.fetchRequest || (hasApkTtsProxy && /^https?:\/\//i.test(url))) {
               const ctl = new AbortController();
               activeFetchCtl = ctl;
               const onAb = () => ctl.abort();
               signal.addEventListener('abort', onAb, { once: true });
               const tm = setTimeout(() => ctl.abort(), loadTimeoutMs);
               try {
-                const resp = await fetch(url, {
+                const fetchUrl = opts.fetchRequest
+                  ? url
+                  : `${window.location.origin}/__tts_audio__?url=${encodeURIComponent(url)}`;
+                const resp = await fetch(fetchUrl, opts.fetchRequest ? {
                   method: opts.fetchRequest.method || 'GET',
                   headers: opts.fetchRequest.headers,
                   body: opts.fetchRequest.body,
                   signal: ctl.signal
-                });
+                } : { signal: ctl.signal });
                 if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-                const blob = await resp.blob();
-                if (!blob || blob.size < 32) throw new Error('Empty audio response');
+                const buf = await resp.arrayBuffer();
+                if (!buf || buf.byteLength < 32) throw new Error('Empty audio response');
                 if (settled || signal.aborted || myToken !== speechSeq) return finish(true);
+                fetchedBuffer = buf;
+                const mime = (resp.headers.get('content-type') || 'audio/mpeg').split(';')[0].trim() || 'audio/mpeg';
                 revokeActiveBlobUrl();
-                activeBlobUrl = URL.createObjectURL(blob);
+                activeBlobUrl = URL.createObjectURL(new Blob([buf], { type: mime }));
                 el.src = activeBlobUrl;
               } finally {
                 clearTimeout(tm);
@@ -4863,6 +4969,16 @@
             audioElUnlocked = true;
           } catch (err) {
             if (settled || signal.aborted || myToken !== speechSeq) return finish(true);
+            if (fetchedBuffer && (!err || err.name !== 'NotAllowedError') && !settled) {
+              settled = true;
+              cleanupListeners();
+              if (activeAudioCleanup === onForceCleanup) activeAudioCleanup = null;
+              if (activeStopResolver === onStopResolve) activeStopResolver = null;
+              try { el.pause(); } catch (e) {}
+              revokeActiveBlobUrl();
+              playAudioBufferChunk(fetchedBuffer.slice(0), opts, myToken).then(resolve);
+              return;
+            }
             const msg = (err && err.name === 'NotAllowedError')
               ? 'Autoplay blocked (call sdk.speech.unlock() on click)'
               : (err && err.message ? err.message : 'Audio play error');
@@ -5075,7 +5191,98 @@
         } else if (nb.type === 'android-bridge') {
           try {
             if (nb.speakFn === 'ttsSpeakJson') {
-              nb.api.ttsSpeakJson(JSON.stringify({ text: chunk, lang, rate, pitch, volume }));
+              if (typeof nb.api.ttsIsReady === 'function' && !nb.api.ttsIsReady()) {
+                await new Promise((resolve) => {
+                  let done = false;
+                  const finish = () => {
+                    if (done) return;
+                    done = true;
+                    clearTimeout(tm);
+                    window.removeEventListener('wm:native-tts-ready', finish);
+                    signal.removeEventListener('abort', finish);
+                    resolve();
+                  };
+                  const tm = setTimeout(finish, 1500);
+                  window.addEventListener('wm:native-tts-ready', finish, { once: true });
+                  signal.addEventListener('abort', finish, { once: true });
+                });
+                if (signal.aborted || myToken !== speechSeq) return { ok: false, interrupted: true };
+                if (!nb.api.ttsIsReady()) {
+                  return { ok: false, canFallback: true, error: 'Android TTS not ready' };
+                }
+              }
+
+              const voiceURI = (matchedVoiceObj && matchedVoiceObj._rawVoiceURI)
+                || (opts.voiceURI ? String(opts.voiceURI).replace(/^native:/, '') : '');
+              const utteranceId = `wm_tts_${myToken}_${idx}_${Date.now()}`;
+
+              const res = await new Promise((resolve) => {
+                let settled = false;
+                let started = false;
+                let startTimer = null;
+                let maxTimer = null;
+
+                const finish = (interrupted, canFallback = false, errorMsg = '') => {
+                  if (settled) return;
+                  settled = true;
+                  clearTimeout(startTimer);
+                  clearTimeout(maxTimer);
+                  window.removeEventListener('wm:native-tts-event', onTtsEv);
+                  signal.removeEventListener('abort', onAbort);
+                  if (activeStopResolver === onStopResolve) activeStopResolver = null;
+                  resolve({
+                    ok: !interrupted && !errorMsg,
+                    interrupted: !!interrupted,
+                    canFallback: !!canFallback,
+                    error: errorMsg || undefined
+                  });
+                };
+
+                const onStopResolve = (interrupted) => finish(interrupted !== false);
+                const onAbort = () => finish(true);
+                const onTtsEv = (ev) => {
+                  const d = ev && ev.detail;
+                  if (!d || d.utteranceId !== utteranceId) return;
+                  if (d.type === 'start') {
+                    started = true;
+                    clearTimeout(startTimer);
+                  } else if (d.type === 'done') {
+                    finish(myToken !== speechSeq || signal.aborted);
+                  } else if (d.type === 'stop') {
+                    finish(true);
+                  } else if (d.type === 'error') {
+                    finish(false, !started, d.error || 'Native TTS error');
+                  }
+                };
+
+                activeStopResolver = onStopResolve;
+                window.addEventListener('wm:native-tts-event', onTtsEv);
+                signal.addEventListener('abort', onAbort, { once: true });
+
+                startTimer = setTimeout(() => {
+                  if (!started && !settled) {
+                    finish(false, true, 'Native TTS start timeout');
+                  }
+                }, 3500);
+
+                const watchdogMs = Math.max(12000, Math.min(60000, Math.round((chunk.length * 220) / rate)));
+                maxTimer = setTimeout(() => finish(false), watchdogMs);
+
+                const accepted = nb.api.ttsSpeakJson(JSON.stringify({
+                  text: chunk,
+                  lang,
+                  rate,
+                  pitch,
+                  volume,
+                  voiceURI,
+                  utteranceId
+                }));
+                if (accepted === false) {
+                  finish(false, true, 'Android TTS speak returned false');
+                }
+              });
+
+              if (!res.ok) return res;
             } else {
               try {
                 nb.api[nb.speakFn](chunk, lang, rate, pitch);
@@ -5086,10 +5293,10 @@
                   nb.api[nb.speakFn](chunk);
                 }
               }
+              const estMs = Math.max(900, Math.min(25000, Math.round((chunk.length * 75) / rate)));
+              const okWait = await waitMsAbortable(estMs, myToken);
+              if (!okWait) return { ok: false, interrupted: true };
             }
-            const estMs = Math.max(900, Math.min(25000, Math.round((chunk.length * 75) / rate)));
-            const okWait = await waitMsAbortable(estMs, myToken);
-            if (!okWait) return { ok: false, interrupted: true };
           } catch (e) {
             abTtsBroken = true;
             return { ok: false, canFallback: true, error: String((e && e.message) || e) };
@@ -5281,6 +5488,18 @@
     if (webSpeechSupported) {
       try { window.speechSynthesis.getVoices(); } catch (e) {}
     }
+
+    const onNativeTtsReadyEvent = () => {
+      if (signal.aborted) return;
+      probeNativeVoicesAsync().then((nv) => {
+        if (nv.length && nativeVoiceListeners.size && !signal.aborted) {
+          const all = speechApi.getVoices();
+          nativeVoiceListeners.forEach(cb => cb(all));
+        }
+      });
+    };
+    window.addEventListener('wm:native-tts-ready', onNativeTtsReadyEvent);
+    addDisposable(() => window.removeEventListener('wm:native-tts-ready', onNativeTtsReadyEvent));
 
     const speechApi = {
       isSupported: () => !!(webSpeechSupported || detectNativeBridge().type || audioPlaybackSupported),
