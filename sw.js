@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'wm-shell-v134';
+const SHELL_CACHE = 'wm-shell-v135';
 const FALLBACK_CACHE = 'wm-fallback-v2';
 const TILES_CACHE = 'wm-tiles-v1';
 const MAX_CACHED_TILES = 15000;
@@ -269,7 +269,10 @@ function isDynamicApiRequest(url) {
     url.includes('corsproxy.org') ||
     url.includes('allorigins.win') ||
     url.includes('codetabs.com') ||
-    url.includes('thingproxy.freeboard.io')
+    url.includes('thingproxy.freeboard.io') ||
+    url.includes('api.streamelements.com') ||
+    url.includes('translate.google.com') ||
+    url.includes('dict.youdao.com')
   );
 }
 
