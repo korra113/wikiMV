@@ -132,6 +132,11 @@ jobs:
               <uses-feature android:name="android.hardware.sensor.stepcounter" android:required="false" />
               <uses-feature android:name="android.hardware.sensor.stepdetector" android:required="false" />
               <uses-feature android:name="android.hardware.sensor.barometer" android:required="false" />
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.TTS_SERVICE" />
+                  </intent>
+              </queries>
           </manifest>"""
 
           if "ACCESS_FINE_LOCATION" not in content and "</manifest>" in content:
@@ -1382,6 +1387,9 @@ jobs:
           import android.os.PowerManager;
           import android.provider.DocumentsContract;
           import android.provider.Settings;
+          import android.speech.tts.TextToSpeech;
+          import android.speech.tts.UtteranceProgressListener;
+          import android.speech.tts.Voice;
           import android.util.Base64;
           import android.view.View;
           import android.view.WindowManager;
@@ -1406,14 +1414,22 @@ jobs:
           import com.getcapacitor.BridgeActivity;
           import com.getcapacitor.BridgeWebViewClient;
           import java.io.BufferedOutputStream;
+          import java.io.ByteArrayInputStream;
+          import java.io.ByteArrayOutputStream;
           import java.io.IOException;
+          import java.io.InputStream;
           import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
           import java.nio.charset.StandardCharsets;
           import java.util.ArrayList;
+          import java.util.HashMap;
           import java.util.List;
           import java.util.Locale;
           import java.util.Map;
+          import java.util.Set;
           import java.util.concurrent.ConcurrentHashMap;
+          import org.json.JSONArray;
           import org.json.JSONObject;
 
           public class MainActivity extends BridgeActivity {
@@ -1428,6 +1444,9 @@ jobs:
               private volatile String awaitingPickerReqId = null;
               private volatile String pendingDownloadHintName = null;
               private volatile long pendingDownloadHintTs = 0L;
+              private TextToSpeech nativeTts;
+              private volatile boolean nativeTtsReady = false;
+              private static final String TTS_PROXY_PREFIX = "/__tts_audio__";
 
               private static class ChunkedSaveSession {
                   final String reqId;
@@ -1523,6 +1542,7 @@ jobs:
                   super.onCreate(savedInstanceState);
 
                   offlineMapManager = new OfflineMapManager(this);
+                  initNativeTts();
 
                   // Безопасные отступы от шторки, выреза камеры, нижней панели и клавиатуры (Android 15+)
                   View rootView = findViewById(android.R.id.content);
@@ -1557,6 +1577,8 @@ jobs:
                                   WebResourceResponse resp = offlineMapManager.interceptTileRequest(request);
                                   if (resp != null) return resp;
                               }
+                              WebResourceResponse ttsResp = interceptTtsProxyRequest(request);
+                              if (ttsResp != null) return ttsResp;
                               return super.shouldInterceptRequest(view, request);
                           }
 
@@ -1726,6 +1748,31 @@ jobs:
                                       getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                                   }
                               });
+                          }
+
+                          @JavascriptInterface
+                          public boolean hasTtsProxy() {
+                              return true;
+                          }
+
+                          @JavascriptInterface
+                          public boolean ttsIsReady() {
+                              return nativeTtsReady && nativeTts != null;
+                          }
+
+                          @JavascriptInterface
+                          public String ttsGetVoices() {
+                              return getNativeTtsVoicesJson();
+                          }
+
+                          @JavascriptInterface
+                          public boolean ttsSpeakJson(String jsonStr) {
+                              return speakNativeTtsJson(jsonStr);
+                          }
+
+                          @JavascriptInterface
+                          public void ttsStop() {
+                              stopNativeTts();
                           }
 
                           // --- ОФЛАЙН-АРХИВЫ КАРТ (.pmtiles / .mbtiles / .sqlitedb) ---
@@ -1917,6 +1964,8 @@ jobs:
                                       WebResourceResponse resp = offlineMapManager.interceptTileRequest(request);
                                       if (resp != null) return resp;
                                   }
+                                  WebResourceResponse ttsResp = interceptTtsProxyRequest(request);
+                                  if (ttsResp != null) return ttsResp;
                                   if (bridge != null && bridge.getLocalServer() != null) {
                                       return bridge.getLocalServer().shouldInterceptRequest(request);
                                   }
@@ -2120,9 +2169,270 @@ jobs:
                   return "*/*";
               }
 
+              private void initNativeTts() {
+                  try {
+                      nativeTts = new TextToSpeech(getApplicationContext(), status -> {
+                          nativeTtsReady = (status == TextToSpeech.SUCCESS);
+                          if (nativeTtsReady && nativeTts != null) {
+                              nativeTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                                  @Override
+                                  public void onStart(String utteranceId) {
+                                      emitTtsEvent("start", utteranceId, null);
+                                  }
+
+                                  @Override
+                                  public void onDone(String utteranceId) {
+                                      emitTtsEvent("done", utteranceId, null);
+                                  }
+
+                                  @Override
+                                  public void onError(String utteranceId) {
+                                      emitTtsEvent("error", utteranceId, "Native TTS error");
+                                  }
+
+                                  @Override
+                                  public void onError(String utteranceId, int errorCode) {
+                                      emitTtsEvent("error", utteranceId, "Native TTS error " + errorCode);
+                                  }
+
+                                  @Override
+                                  public void onStop(String utteranceId, boolean interrupted) {
+                                      emitTtsEvent("stop", utteranceId, null);
+                                  }
+                              });
+                          }
+                          emitTtsReadyEvent(nativeTtsReady);
+                      });
+                  } catch (Throwable e) {
+                      nativeTtsReady = false;
+                      emitTtsReadyEvent(false);
+                  }
+              }
+
+              private void emitTtsReadyEvent(boolean ready) {
+                  if (bridge == null || bridge.getWebView() == null) return;
+                  try {
+                      JSONObject d = new JSONObject();
+                      d.put("ready", ready);
+                      final String js = "window.dispatchEvent(new CustomEvent('wm:native-tts-ready', { detail: JSON.parse("
+                              + JSONObject.quote(d.toString()) + ") }));";
+                      WebView wv = bridge.getWebView();
+                      wv.post(() -> wv.evaluateJavascript(js, null));
+                  } catch (Exception ignored) {}
+              }
+
+              private void emitTtsEvent(String type, String utteranceId, String error) {
+                  if (bridge == null || bridge.getWebView() == null) return;
+                  try {
+                      JSONObject d = new JSONObject();
+                      d.put("type", type);
+                      if (utteranceId != null) d.put("utteranceId", utteranceId);
+                      if (error != null) d.put("error", error);
+                      final String js = "window.dispatchEvent(new CustomEvent('wm:native-tts-event', { detail: JSON.parse("
+                              + JSONObject.quote(d.toString()) + ") }));";
+                      WebView wv = bridge.getWebView();
+                      wv.post(() -> wv.evaluateJavascript(js, null));
+                  } catch (Exception ignored) {}
+              }
+
+              private String getNativeTtsVoicesJson() {
+                  JSONArray arr = new JSONArray();
+                  if (!nativeTtsReady || nativeTts == null) return arr.toString();
+                  try {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                          Set<Voice> voices = nativeTts.getVoices();
+                          Voice defVoice = null;
+                          try { defVoice = nativeTts.getDefaultVoice(); } catch (Exception ignored) {}
+                          String defName = defVoice != null ? defVoice.getName() : null;
+                          if (voices != null) {
+                              for (Voice v : voices) {
+                                  if (v == null || v.getName() == null) continue;
+                                  JSONObject o = new JSONObject();
+                                  Locale loc = v.getLocale();
+                                  String langTag = loc != null ? loc.toLanguageTag() : "";
+                                  String vName = v.getName();
+                                  String dispName = vName;
+                                  if (loc != null) {
+                                      String langDisp = loc.getDisplayName(Locale.getDefault());
+                                      if (langDisp != null && !langDisp.isEmpty()) {
+                                          dispName = langDisp + " (" + vName + ")";
+                                      }
+                                  }
+                                  o.put("name", dispName);
+                                  o.put("voiceURI", vName);
+                                  o.put("lang", langTag);
+                                  o.put("localService", !v.isNetworkConnectionRequired());
+                                  o.put("default", defName != null && defName.equals(vName));
+                                  arr.put(o);
+                              }
+                          }
+                      }
+                  } catch (Throwable ignored) {}
+                  return arr.toString();
+              }
+
+              private boolean speakNativeTtsJson(String jsonStr) {
+                  if (!nativeTtsReady || nativeTts == null || jsonStr == null) return false;
+                  try {
+                      JSONObject obj = new JSONObject(jsonStr);
+                      String text = obj.optString("text", "");
+                      if (text.isEmpty()) return false;
+                      String lang = obj.optString("lang", "ru-RU");
+                      String voiceUri = obj.optString("voiceURI", "");
+                      float rate = (float) Math.max(0.25, Math.min(3.0, obj.optDouble("rate", 1.0)));
+                      float pitch = (float) Math.max(0.25, Math.min(2.5, obj.optDouble("pitch", 1.0)));
+                      float volume = (float) Math.max(0.0, Math.min(1.0, obj.optDouble("volume", 1.0)));
+                      String utteranceId = obj.optString("utteranceId", "utt_" + System.currentTimeMillis());
+
+                      boolean voiceSet = false;
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP && !voiceUri.isEmpty()) {
+                          try {
+                              Set<Voice> voices = nativeTts.getVoices();
+                              if (voices != null) {
+                                  for (Voice v : voices) {
+                                      if (v != null && voiceUri.equals(v.getName())) {
+                                          nativeTts.setVoice(v);
+                                          voiceSet = true;
+                                          break;
+                                      }
+                                  }
+                              }
+                          } catch (Exception ignored) {}
+                      }
+                      if (!voiceSet && !lang.isEmpty()) {
+                          try {
+                              Locale loc = Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP
+                                      ? Locale.forLanguageTag(lang.replace('_', '-'))
+                                      : new Locale(lang.split("[-_]")[0]);
+                              nativeTts.setLanguage(loc);
+                          } catch (Exception ignored) {}
+                      }
+
+                      nativeTts.setSpeechRate(rate);
+                      nativeTts.setPitch(pitch);
+
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                          Bundle params = new Bundle();
+                          params.putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume);
+                          params.putString(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId);
+                          int res = nativeTts.speak(text, TextToSpeech.QUEUE_FLUSH, params, utteranceId);
+                          return res == TextToSpeech.SUCCESS;
+                      } else {
+                          HashMap<String, String> params = new HashMap<>();
+                          params.put(TextToSpeech.Engine.KEY_PARAM_VOLUME, String.valueOf(volume));
+                          params.put(TextToSpeech.Engine.KEY_PARAM_UTTERANCE_ID, utteranceId);
+                          int res = nativeTts.speak(text, TextToSpeech.QUEUE_FLUSH, params);
+                          return res == TextToSpeech.SUCCESS;
+                      }
+                  } catch (Throwable e) {
+                      return false;
+                  }
+              }
+
+              private void stopNativeTts() {
+                  if (nativeTts != null) {
+                      try { nativeTts.stop(); } catch (Exception ignored) {}
+                  }
+              }
+
+              private WebResourceResponse interceptTtsProxyRequest(WebResourceRequest request) {
+                  if (request == null || request.getUrl() == null) return null;
+                  Uri url = request.getUrl();
+                  if (!"localhost".equalsIgnoreCase(url.getHost())) return null;
+                  String path = url.getPath();
+                  if (!TTS_PROXY_PREFIX.equals(path)) return null;
+
+                  Map<String, String> corsHeaders = new HashMap<>();
+                  corsHeaders.put("Access-Control-Allow-Origin", "*");
+                  corsHeaders.put("Access-Control-Allow-Methods", "GET, OPTIONS");
+                  corsHeaders.put("Access-Control-Allow-Headers", "*");
+                  corsHeaders.put("Cache-Control", "no-store");
+
+                  if ("OPTIONS".equalsIgnoreCase(request.getMethod())) {
+                      return new WebResourceResponse("text/plain", "utf-8", 204, "No Content", corsHeaders, new ByteArrayInputStream(new byte[0]));
+                  }
+
+                  String targetUrl = url.getQueryParameter("url");
+                  if (targetUrl == null || (!targetUrl.startsWith("https://") && !targetUrl.startsWith("http://"))) {
+                      return new WebResourceResponse("text/plain", "utf-8", 400, "Bad Request", corsHeaders, new ByteArrayInputStream(new byte[0]));
+                  }
+
+                  HttpURLConnection conn = null;
+                  try {
+                      String cur = targetUrl;
+                      int code = 0;
+                      for (int hop = 0; hop < 4; hop++) {
+                          conn = (HttpURLConnection) new URL(cur).openConnection();
+                          conn.setRequestMethod("GET");
+                          conn.setInstanceFollowRedirects(false);
+                          conn.setConnectTimeout(7000);
+                          conn.setReadTimeout(12000);
+                          conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36");
+                          conn.setRequestProperty("Accept", "audio/mpeg, audio/ogg, audio/wav, audio/*;q=0.9, */*;q=0.5");
+                          conn.setRequestProperty("Accept-Language", "ru-RU,ru;q=0.9,en-US;q=0.8,en;q=0.7");
+                          code = conn.getResponseCode();
+                          if (code == HttpURLConnection.HTTP_MOVED_PERM || code == HttpURLConnection.HTTP_MOVED_TEMP
+                                  || code == 307 || code == 308) {
+                              String loc = conn.getHeaderField("Location");
+                              conn.disconnect();
+                              conn = null;
+                              if (loc == null || loc.isEmpty()) break;
+                              cur = new URL(new URL(cur), loc).toString();
+                              continue;
+                          }
+                          break;
+                      }
+
+                      if (conn == null) {
+                          return new WebResourceResponse("text/plain", "utf-8", 502, "Redirect Failed", corsHeaders, new ByteArrayInputStream(new byte[0]));
+                      }
+
+                      InputStream is = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
+                      ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                      if (is != null) {
+                          byte[] buf = new byte[16384];
+                          int n;
+                          int total = 0;
+                          while ((n = is.read(buf)) != -1) {
+                              total += n;
+                              if (total > 8 * 1024 * 1024) break;
+                              bos.write(buf, 0, n);
+                          }
+                          is.close();
+                      }
+                      byte[] data = bos.toByteArray();
+                      String rawCt = conn.getContentType();
+                      String mime = "audio/mpeg";
+                      if (rawCt != null && !rawCt.isEmpty()) {
+                          int semi = rawCt.indexOf(';');
+                          mime = (semi > 0 ? rawCt.substring(0, semi) : rawCt).trim();
+                      }
+
+                      if (code >= 200 && code < 300 && mime.toLowerCase(Locale.ROOT).contains("text/html")) {
+                          return new WebResourceResponse("text/plain", "utf-8", 502, "Upstream returned HTML", corsHeaders, new ByteArrayInputStream(new byte[0]));
+                      }
+
+                      corsHeaders.put("Content-Length", String.valueOf(data.length));
+                      int safeCode = (code >= 100 && code <= 599) ? code : 502;
+                      String reason = (safeCode >= 200 && safeCode < 300) ? "OK" : "Upstream Error";
+                      return new WebResourceResponse(mime, null, safeCode, reason, corsHeaders, new ByteArrayInputStream(data));
+                  } catch (Throwable e) {
+                      byte[] errBytes = (e.getMessage() != null ? e.getMessage() : "Proxy error").getBytes(StandardCharsets.UTF_8);
+                      return new WebResourceResponse("text/plain", "utf-8", 502, "Proxy Error", corsHeaders, new ByteArrayInputStream(errBytes));
+                  } finally {
+                      if (conn != null) conn.disconnect();
+                  }
+              }
+
               @Override
               public void onDestroy() {
                   super.onDestroy();
+                  if (nativeTts != null) {
+                      try { nativeTts.stop(); } catch (Exception ignored) {}
+                      try { nativeTts.shutdown(); } catch (Exception ignored) {}
+                      nativeTts = null;
+                      nativeTtsReady = false;
+                  }
                   for (ChunkedSaveSession sess : chunkedSaves.values()) {
                       synchronized (sess.lock) {
                           sess.closed = true;
