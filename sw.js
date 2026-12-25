@@ -1,4 +1,4 @@
-const SHELL_CACHE = 'wm-shell-v136';
+const SHELL_CACHE = 'wm-shell-v137';
 const FALLBACK_CACHE = 'wm-fallback-v2';
 const TILES_CACHE = 'wm-tiles-v1';
 const MAX_CACHED_TILES = 15000;
@@ -280,8 +280,8 @@ self.addEventListener('fetch', (event) => {
   const req = event.request;
   const url = req.url;
 
-  // Пропускаем не-GET, blob/data/chrome-extension, Range-запросы (GeoTIFF / COG v2) и проверочные пинги карт
-  if (req.method !== 'GET' || !url.startsWith('http') || req.headers.has('range') || url.includes('_wmchk=') || url.includes('/__offline_tiles__/')) {
+  // Пропускаем не-GET, blob/data/chrome-extension, Range-запросы (GeoTIFF / COG v2), пинги карт и локальные прокси-эндпоинты
+  if (req.method !== 'GET' || !url.startsWith('http') || req.headers.has('range') || url.includes('_wmchk=') || url.includes('/__offline_tiles__/') || url.includes('/__tts_audio__')) {
     return;
   }
 
