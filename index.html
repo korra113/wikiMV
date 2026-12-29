@@ -3693,7 +3693,7 @@
       </div>
       <div class="modal-actions" style="justify-content: space-between; align-items: center;">
         <span style="display: inline-flex; align-items: center; padding: 4px 10px; border-radius: 999px; background: var(--bg-secondary); border: 1px solid var(--border); color: var(--text-muted); font-size: 11.5px; font-weight: 600; white-space: nowrap;">
-          Версия 1.5.2
+          Версия 1.5.3
         </span>
         <div style="display: flex; gap: 8px;">
           <button id="modal-cancel" class="btn btn-secondary">Закрыть</button>
@@ -4870,18 +4870,59 @@
       <!-- ВКЛАДКА 2: МНОГОТАЙЛОВЫЙ KML (ETOMESTO И ДР.) -->
       <div id="ov-tab-pane-kml-tiles" class="ov-tab-pane" hidden>
         <div class="guide-tip-box" style="margin-top: 0; margin-bottom: 12px;">
-          <div class="guide-tip-title">🌐 Онлайн-тайлы из KML</div>
+          <div class="guide-tip-title">🌐 Онлайн-тайлы из KML / ЭтоМесто</div>
           <p>
-            Подходит для многотайловых файлов <code>.kml</code> (например, выгруженных с сайта ЭтоМесто), где на каждый фрагмент указана веб-ссылка <code>&lt;href&gt;</code>. Файл изображения выбирать не нужно.
+            Вставьте ссылку на карту с сайта <b>ЭтоМесто</b> (<code>etomesto.com/map-...</code> или <code>map.kml</code>) либо выберите сохранённый многотайловый файл <code>.kml</code>.
           </p>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 10px;">
+          <label for="ov-etomesto-url-input" style="font-weight: 700;">Ссылка на карту ЭтоМесто (URL):</label>
+          <div class="ctm-url-input-row ov-etomesto-url-row">
+            <input type="url" id="ov-etomesto-url-input" class="styled-input" placeholder="https://etomesto.com/map-kuban_krasnodar/?y=45.02&x=38.97" autocomplete="off" spellcheck="false">
+            <button type="button" id="ov-etomesto-url-paste" class="btn btn-secondary" style="font-size:11.5px; padding:6px 9px;" title="Вставить из буфера">📋</button>
+            <button type="button" id="ov-etomesto-url-clear" class="btn btn-secondary" style="font-size:11.5px; padding:6px 9px;" title="Очистить" hidden>✕</button>
+          </div>
+          <div id="ov-etomesto-url-info" class="ov-etomesto-url-info" hidden></div>
         </div>
 
         <div class="form-group">
           <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
-            <label for="ov-input-kml-multi" style="margin:0;">Файл карты (*.kml):</label>
+            <label for="ov-input-kml-multi" style="margin:0;">Или файл карты (*.kml):</label>
             <button type="button" id="ov-kml-multi-clear" class="btn-link" style="font-size:11px;" hidden>✕ Очистить</button>
           </div>
           <input type="file" id="ov-input-kml-multi" accept=".kml" class="styled-input">
+        </div>
+
+        <div id="ov-etomesto-mode-wrap" class="form-group" style="margin-top: 10px; margin-bottom: 6px;">
+          <label>Режим загрузки карты ЭтоМесто:</label>
+          <div class="work-modes-group ov-mode-cards">
+            <label class="mode-card">
+              <input type="radio" name="ov-etomesto-mode" value="ondemand" checked>
+              <div class="mode-card-content">
+                <div class="mode-card-header">
+                  <span class="mode-name">🔄 Подгружать куски по запросу</span>
+                  <span class="mode-badge badge-mid">По умолчанию</span>
+                </div>
+                <p class="mode-desc">
+                  Загружается кусок вокруг точки из ссылки (или центра карты). Новые участки догружаются по верхней кнопке 🔄 или кнопке в панели слоёв.
+                </p>
+              </div>
+            </label>
+
+            <label class="mode-card">
+              <input type="radio" name="ov-etomesto-mode" value="full">
+              <div class="mode-card-content">
+                <div class="mode-card-header">
+                  <span class="mode-name">⤢ Попытаться загрузить всю карту</span>
+                  <span class="mode-badge badge-eco">Автосклейка</span>
+                </div>
+                <p class="mode-desc">
+                  После стартового куска пошагово догрузит все соседние участки во все стороны до краёв карты (с паузами и кнопкой Стоп).
+                </p>
+              </div>
+            </label>
+          </div>
         </div>
 
         <div id="ov-kml-multi-status" class="ov-kml-multi-status" hidden></div>
@@ -5184,6 +5225,22 @@
       <button type="button" id="btn-open-pmtiles-url-manager" class="btn btn-secondary" title="Быстрый доступ к сохранённым URL PMTiles картам">🌐 URL PMTiles</button>
       <button type="button" id="overlays-list-close-btn" class="btn btn-secondary">Закрыть</button>
     </div>
+  </div>
+</div>
+
+<!-- ПЛАВАЮЩИЙ ПРОГРЕСС РАСШИРЕНИЯ КАРТЫ ЭТОМЕСТО -->
+<div id="etomesto-expand-hud" class="etomesto-expand-hud" hidden>
+  <div class="et-hud-head">
+    <span id="et-hud-title" class="et-hud-title">📜 Загрузка ЭтоМесто…</span>
+    <div class="et-hud-actions">
+      <button type="button" id="et-hud-resume" class="et-hud-btn primary" hidden>▶ Продолжить</button>
+      <button type="button" id="et-hud-stop" class="et-hud-btn danger">⏹ Стоп</button>
+      <button type="button" id="et-hud-close" class="et-hud-btn" title="Скрыть уведомление" hidden>✕</button>
+    </div>
+  </div>
+  <div id="et-hud-status" class="et-hud-status">Подготовка очереди…</div>
+  <div class="et-hud-progress-track">
+    <div id="et-hud-progress-fill" class="et-hud-progress-fill"></div>
   </div>
 </div>
 
