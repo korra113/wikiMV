@@ -11043,7 +11043,7 @@ body.wm-hide-layers-btn .leaflet-control-layers:not(.leaflet-control-layers-expa
 }
 
 /* Внешний контейнер Leaflet (обёртка для инпута и текста) */
-.leaflet-control-layers-expanded label > span {
+.leaflet-control-layers-expanded label:not(.wm-lc-analysis-row) > span {
   display: flex !important;
   align-items: center !important;
   width: 100% !important;
@@ -23258,8 +23258,13 @@ body.wm-ui-hidden .etomesto-expand-hud {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  flex-shrink: 0;
+  flex: 0 0 auto;
+  width: auto;
   margin-left: auto;
+}
+
+.wm-lc-etomesto-actions .wm-lc-gear-btn {
+  margin-left: 0;
 }
 
 .wm-lc-et-expand-btn.is-expanding {
