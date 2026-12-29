@@ -7808,6 +7808,87 @@ function getExtraWeatherForDate(targetDate, isToday, refLat, refLng) {
 
   const PHOTO_DL_SVG = '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>';
 
+  let wmPhotoProxyPreferred = false;
+
+  function isWikimapiaAssetUrl(rawUrl) {
+    try {
+      const host = new URL(rawUrl).hostname.toLowerCase();
+      return host === 'wikimapia.org' || host.endsWith('.wikimapia.org');
+    } catch (e) {
+      return false;
+    }
+  }
+
+  function shouldPreferWmPhotoProxy() {
+    const mode = WM.api ? WM.api.netMode : 'auto';
+    if (mode === 'direct') return false;
+    if (mode === 'proxy') return true;
+    if (wmPhotoProxyPreferred) return true;
+    if (WM.api && typeof WM.api.getLastRoute === 'function' && WM.api.getLastRoute() === 'yandex') {
+      return true;
+    }
+    return false;
+  }
+
+  function getWmPhotoUrl(rawUrl, forceProxy = false) {
+    const clean = safeUrl(rawUrl);
+    if (!clean) return '';
+    if (!forceProxy && !shouldPreferWmPhotoProxy()) return clean;
+    if (isWikimapiaAssetUrl(clean) && WM.api && typeof WM.api.proxyUrl === 'function') {
+      return WM.api.proxyUrl(clean);
+    }
+    return clean;
+  }
+
+  function attachWmImgFallback(imgEl, rawUrl, onGiveUp = null, allowStallFallback = false) {
+    if (!imgEl || !rawUrl) return imgEl;
+    const canProxy = isWikimapiaAssetUrl(rawUrl) && (!WM.api || WM.api.netMode !== 'direct') && WM.api && typeof WM.api.proxyUrl === 'function';
+    let stallTimer = null;
+
+    const tryProxy = () => {
+      if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+      if (!canProxy || imgEl.dataset.wmProxyTried === '1') {
+        if (typeof onGiveUp === 'function') onGiveUp(imgEl);
+        return;
+      }
+      const proxied = getWmPhotoUrl(rawUrl, true);
+      if (!proxied || proxied === imgEl.src) {
+        if (typeof onGiveUp === 'function') onGiveUp(imgEl);
+        return;
+      }
+      imgEl.dataset.wmProxyTried = '1';
+      wmPhotoProxyPreferred = true;
+      imgEl.src = proxied;
+    };
+
+    const prevOnLoad = imgEl.onload;
+    const prevOnError = imgEl.onerror;
+
+    imgEl.onload = (e) => {
+      if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+      if (typeof prevOnLoad === 'function') prevOnLoad(e);
+    };
+
+    imgEl.onerror = (e) => {
+      if (stallTimer) { clearTimeout(stallTimer); stallTimer = null; }
+      if (canProxy && imgEl.dataset.wmProxyTried !== '1') {
+        tryProxy();
+        return;
+      }
+      if (typeof prevOnError === 'function') prevOnError(e);
+      else if (typeof onGiveUp === 'function') onGiveUp(imgEl);
+    };
+
+    if (allowStallFallback && canProxy && !shouldPreferWmPhotoProxy()) {
+      stallTimer = setTimeout(() => {
+        if (!imgEl.complete || imgEl.naturalWidth === 0) {
+          tryProxy();
+        }
+      }, 4500);
+    }
+    return imgEl;
+  }
+
   function getPhotoDownloadUrl(p) {
     if (!p) return '';
     return safeUrl(
@@ -7817,12 +7898,24 @@ function getExtraWeatherForDate(targetDate, isToday, refLat, refLng) {
   }
 
   async function fetchImageBlobWithFallback(url) {
-    const candidates = [
-      url,
-      `https://corsproxy.io/?url=${encodeURIComponent(url)}`,
-      `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
-      `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`
-    ];
+    const yandexUrl = (isWikimapiaAssetUrl(url) && (!WM.api || WM.api.netMode !== 'direct') && WM.api && typeof WM.api.proxyUrl === 'function')
+      ? WM.api.proxyUrl(url)
+      : '';
+    const candidates = (shouldPreferWmPhotoProxy() && yandexUrl)
+      ? [
+          yandexUrl,
+          url,
+          `https://corsproxy.io/?url=${encodeURIComponent(url)}`,
+          `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
+          `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`
+        ]
+      : [
+          url,
+          ...(yandexUrl ? [yandexUrl] : []),
+          `https://corsproxy.io/?url=${encodeURIComponent(url)}`,
+          `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`,
+          `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}`
+        ];
     for (const candidate of candidates) {
       const ctl = new AbortController();
       const timer = setTimeout(() => ctl.abort(), 12000);
@@ -7902,7 +7995,7 @@ function getExtraWeatherForDate(targetDate, isToday, refLat, refLng) {
     if (!lb.list || lb.list.length <= 1) return;
     const normIdx = (idx + lb.list.length) % lb.list.length;
     const p = lb.list[normIdx];
-    const url = getPhotoDownloadUrl(p);
+    const url = getWmPhotoUrl(getPhotoDownloadUrl(p));
     if (!url) return;
     const pre = new Image();
     pre.decoding = 'async';
@@ -7920,8 +8013,10 @@ function getExtraWeatherForDate(targetDate, isToday, refLat, refLng) {
 
     const img = $('lb-img');
     const loader = $('lb-loader');
-    const targetUrl = getPhotoDownloadUrl(p);
-    const thumbUrl = safeUrl(p.thumbnailRetina_url || p.thumbnail_url || p['960_url'] || p.big_url);
+    const rawTargetUrl = getPhotoDownloadUrl(p);
+    const rawThumbUrl = safeUrl(p.thumbnailRetina_url || p.thumbnail_url || p['960_url'] || p.big_url);
+    const targetUrl = getWmPhotoUrl(rawTargetUrl);
+    const thumbUrl = getWmPhotoUrl(rawThumbUrl);
 
     if (img) {
       img.decoding = 'async';
@@ -7955,20 +8050,45 @@ function getExtraWeatherForDate(targetDate, isToday, refLat, refLng) {
           img.classList.add('loading');
         }
 
+        let probeStallTimer = null;
+        const tryProbeProxyFallback = () => {
+          if (probeStallTimer) { clearTimeout(probeStallTimer); probeStallTimer = null; }
+          if (token !== lbLoadToken || probe._wmProxyTried) return false;
+          if (!isWikimapiaAssetUrl(rawTargetUrl) || (WM.api && WM.api.netMode === 'direct') || !WM.api || typeof WM.api.proxyUrl !== 'function') {
+            return false;
+          }
+          const proxiedTarget = getWmPhotoUrl(rawTargetUrl, true);
+          if (!proxiedTarget || proxiedTarget === probe.src) return false;
+          probe._wmProxyTried = true;
+          wmPhotoProxyPreferred = true;
+          probe.src = proxiedTarget;
+          return true;
+        };
+
         probe.onload = () => {
+          if (probeStallTimer) { clearTimeout(probeStallTimer); probeStallTimer = null; }
           if (token !== lbLoadToken) return;
-          img.src = targetUrl;
+          img.src = probe.src || targetUrl;
           img.classList.remove('loading');
           if (loader) loader.hidden = true;
           preloadLbNeighbor(lb.i + 1);
           preloadLbNeighbor(lb.i - 1);
         };
         probe.onerror = () => {
+          if (tryProbeProxyFallback()) return;
           if (token !== lbLoadToken) return;
           if (loader) loader.hidden = true;
           img.classList.remove('loading');
-          if (!hasThumbPreview) img.src = targetUrl;
+          if (!hasThumbPreview) img.src = probe.src || targetUrl;
         };
+
+        if (!shouldPreferWmPhotoProxy() && isWikimapiaAssetUrl(rawTargetUrl) && (!WM.api || WM.api.netMode !== 'direct')) {
+          probeStallTimer = setTimeout(() => {
+            if (token === lbLoadToken && (!probe.complete || probe.naturalWidth === 0)) {
+              tryProbeProxyFallback();
+            }
+          }, 4500);
+        }
       }
     }
 
@@ -8464,16 +8584,20 @@ function getExtraWeatherForDate(targetDate, isToday, refLat, refLng) {
       const dateStr = p.time ? fmtDate(p.time) : (p.time_str || '');
       const hasPhotoId = p.id != null && String(p.id).trim() !== '';
 
+      const rawThumbSrc = safeUrl(p.thumbnailRetina_url || p.thumbnail_url || p['960_url'] || p.big_url);
+      const thumbImg = el('img', {
+        src: getWmPhotoUrl(rawThumbSrc),
+        loading: 'lazy',
+        decoding: 'async',
+        alt: author ? `Фото: ${author}` : 'Фото объекта'
+      });
+      attachWmImgFallback(thumbImg, rawThumbSrc, null, i < 4);
+
       const card = el('div', {
         class: 'photo-card' + (p._wmDeleted ? ' is-wm-deleted' : ''),
         onclick: () => openLightbox(i)
       },
-        el('img', {
-          src: safeUrl(p.thumbnailRetina_url || p.thumbnail_url || p['960_url'] || p.big_url),
-          loading: 'lazy',
-          decoding: 'async',
-          alt: author ? `Фото: ${author}` : 'Фото объекта'
-        }),
+        thumbImg,
         p._wmDeleted ? el('span', { class: 'photo-card-deleted-badge', text: 'Удалено' }) : null,
         hasPhotoId ? el('button', {
           type: 'button',
@@ -8729,22 +8853,22 @@ el('button', {
       const createPlaceholder = () => el('div', { class: 'comment-avatar-placeholder', text: initial });
 
       if (userPhoto) {
-        header.append(el('img', {
+        const avatarImg = el('img', {
           class: 'comment-avatar',
-          src: userPhoto,
+          src: getWmPhotoUrl(userPhoto),
           alt: authorName,
           loading: 'lazy',
           decoding: 'async',
-          referrerpolicy: 'no-referrer',
-          onerror: (e) => {
-            const imgEl = e.target;
-            if (imgEl && imgEl.parentNode) {
-              imgEl.replaceWith(createPlaceholder());
-            } else if (imgEl) {
-              imgEl.style.display = 'none';
-            }
+          referrerpolicy: 'no-referrer'
+        });
+        attachWmImgFallback(avatarImg, userPhoto, (imgEl) => {
+          if (imgEl && imgEl.parentNode) {
+            imgEl.replaceWith(createPlaceholder());
+          } else if (imgEl) {
+            imgEl.style.display = 'none';
           }
-        }));
+        }, false);
+        header.append(avatarImg);
       } else {
         header.append(createPlaceholder());
       }
@@ -10206,7 +10330,7 @@ el('button', {
       },
         el('span', { class: 'wm-search-cat-left' },
           el('span', { class: 'wm-search-cat-chk', text: isSelected ? '✨' : '🏷️' }),
-          cat.icon ? el('img', { class: 'wm-poly-cat-icon', src: safeUrl(cat.icon), alt: '', loading: 'lazy' }) : null,
+          cat.icon ? attachWmImgFallback(el('img', { class: 'wm-poly-cat-icon', src: getWmPhotoUrl(cat.icon), alt: '', loading: 'lazy' }), cat.icon) : null,
           el('span', { class: 'wm-search-cat-title', text: cat.title })
         ),
         el('span', { class: 'wm-poly-cat-item-right' },
@@ -15217,7 +15341,7 @@ el('button', {
       },
         el('span', { class: 'wm-poly-cat-item-left' },
           el('span', { class: 'wm-poly-cat-chk', text: isSelected ? '☑️' : '⬜' }),
-          cat.icon ? el('img', { class: 'wm-poly-cat-icon', src: safeUrl(cat.icon), alt: '', loading: 'lazy' }) : null,
+          cat.icon ? attachWmImgFallback(el('img', { class: 'wm-poly-cat-icon', src: getWmPhotoUrl(cat.icon), alt: '', loading: 'lazy' }), cat.icon) : null,
           el('span', { class: 'wm-poly-cat-item-title', text: cat.title })
         ),
         el('span', { class: 'wm-poly-cat-item-right' },
