@@ -2142,7 +2142,8 @@
       const origPlace = WM.api.place.bind(WM.api);
       WM.api._oaPlacePatched = true;
       WM.api.place = async function (id, lang = 'ru', ...rest) {
-        if (WM.cache && typeof WM.cache.getDetail === 'function') {
+        const forceRefresh = rest[0] === true;
+        if (!forceRefresh && WM.cache && typeof WM.cache.getDetail === 'function') {
           try {
             const cached = await WM.cache.getDetail(id, lang);
             if (cached) {
