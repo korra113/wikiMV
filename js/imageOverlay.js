@@ -12,6 +12,15 @@
   const KML_IMG_CACHE_MAX = 360;  // LRU-кэш Image-фрагментов KML (чуть больше лимита в 300 видимых)
   const MIN_TILE_DISPLAY_PX = 44; // Тайлы мельче 44px не рендерим (защита от лагов на мелком зуме)
 
+  const ETOMESTO_YANDEX_PROXY = 'https://functions.yandexcloud.net/d4e100u26krnn0mkl3ma';
+  const ETOMESTO_CF_PROXY = 'https://weather-soil-proxy.sylar1907942.workers.dev';
+  const ETOMESTO_STEP_OVERLAP = 0.85;
+  const ETOMESTO_QUEUE_DELAY_MS = 1000;
+  const ETOMESTO_MAX_STEPS_PER_RUN = 90;
+
+  const etomestoExpandJobs = new Map(); // overlayId -> { abortController, active, stepsDone, maxSteps, addedTiles }
+  let etomestoHudOverlayId = null;
+
   let map = null;
   let db = null;
   const overlays = new Map();
@@ -34,7 +43,9 @@
 
     initialize: function (tiles, totalBounds, options) {
       L.setOptions(this, options);
-      this._tiles = tiles || [];
+      const rawTiles = Array.isArray(tiles) ? tiles : [];
+      this._tiles = [];
+      this._hrefSet = new Set();
       this._totalBounds = L.latLngBounds(totalBounds);
 
       this._imgCache = new Map();     // href -> HTMLImageElement (LRU)
@@ -56,27 +67,70 @@
       this._canvasCssH = 0;
 
       // Построение пространственного индекса для мгновенного поиска (O(1))
-      for (let i = 0; i < this._tiles.length; i++) {
-        const t = this._tiles[i];
-        const s = t.bounds[0][0], w = t.bounds[0][1], n = t.bounds[1][0], e = t.bounds[1][1];
-        t.bbox = { s, w, n, e };
-        t._llBounds = L.latLngBounds(t.bounds);
-        t._center = L.latLng((s + n) / 2, (w + e) / 2);
-
-        const minX = Math.floor((w + 180) / this._gridStep);
-        const maxX = Math.floor((e + 180) / this._gridStep);
-        const minY = Math.floor((s + 90) / this._gridStep);
-        const maxY = Math.floor((n + 90) / this._gridStep);
-
-        for (let x = minX; x <= maxX; x++) {
-          for (let y = minY; y <= maxY; y++) {
-            const key = (x * 100000) + y;
-            let cell = this._grid.get(key);
-            if (!cell) { cell = []; this._grid.set(key, cell); }
-            cell.push(t);
-          }
+      for (let i = 0; i < rawTiles.length; i++) {
+        const t = rawTiles[i];
+        if (this._indexTile(t)) {
+          this._tiles.push(t);
         }
       }
+    },
+
+    _indexTile: function (t) {
+      if (!t || !t.href || !Array.isArray(t.bounds) || t.bounds.length < 2) return false;
+      if (this._hrefSet.has(t.href)) return false;
+
+      const s = Number(t.bounds[0][0]), w = Number(t.bounds[0][1]);
+      const n = Number(t.bounds[1][0]), e = Number(t.bounds[1][1]);
+      if (!isFinite(s) || !isFinite(w) || !isFinite(n) || !isFinite(e)) return false;
+
+      this._hrefSet.add(t.href);
+      t.bbox = { s, w, n, e };
+      t._llBounds = L.latLngBounds([[s, w], [n, e]]);
+      t._center = L.latLng((s + n) / 2, (w + e) / 2);
+
+      const minX = Math.floor((w + 180) / this._gridStep);
+      const maxX = Math.floor((e + 180) / this._gridStep);
+      const minY = Math.floor((s + 90) / this._gridStep);
+      const maxY = Math.floor((n + 90) / this._gridStep);
+
+      for (let x = minX; x <= maxX; x++) {
+        for (let y = minY; y <= maxY; y++) {
+          const key = (x * 100000) + y;
+          let cell = this._grid.get(key);
+          if (!cell) { cell = []; this._grid.set(key, cell); }
+          cell.push(t);
+        }
+      }
+      return true;
+    },
+
+    mergeTiles: function (newTiles) {
+      if (!Array.isArray(newTiles) || !newTiles.length) {
+        return { addedCount: 0, totalCount: this._tiles.length };
+      }
+      let addedCount = 0;
+      for (let i = 0; i < newTiles.length; i++) {
+        const raw = newTiles[i];
+        if (!raw || !raw.href || this._hrefSet.has(raw.href)) continue;
+        const t = {
+          href: raw.href,
+          bounds: raw.bounds,
+          rotation: raw.rotation || 0
+        };
+        if (this._indexTile(t)) {
+          this._tiles.push(t);
+          if (this._totalBounds && typeof this._totalBounds.extend === 'function') {
+            this._totalBounds.extend(t._llBounds);
+          } else {
+            this._totalBounds = L.latLngBounds(t._llBounds.getSouthWest(), t._llBounds.getNorthEast());
+          }
+          addedCount++;
+        }
+      }
+      if (addedCount > 0 && this._map) {
+        this._update();
+      }
+      return { addedCount, totalCount: this._tiles.length };
     },
 
     onAdd: function (map) {
@@ -488,6 +542,801 @@
     return String(str).replace(/[&<>"']/g, m => ({
       '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;'
     }[m]));
+  }
+
+  // =========================================================================
+  // ЭТОМЕСТО: ПАРСИНГ ССЫЛОК, ГЕНЕРАЦИЯ MAP.KML, ЗАГРУЗКА С ПРОКСИ И BFS-СКЛЕЙКА
+  // =========================================================================
+  function parseEtomestoUrl(rawUrl) {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    let candidate = rawUrl.trim();
+    if (!candidate) return null;
+    if (!/^https?:\/\//i.test(candidate)) {
+      if (/^(?:www\.)?etomesto\.(?:com|ru)\b/i.test(candidate)) {
+        candidate = 'https://' + candidate;
+      } else {
+        return null;
+      }
+    }
+
+    let u;
+    try {
+      u = new URL(candidate);
+    } catch (e) {
+      return null;
+    }
+
+    const hostMatch = (u.hostname || '').match(/^(?:www\.)?(etomesto\.(?:com|ru))$/i);
+    if (!hostMatch) return null;
+    const host = hostMatch[1].toLowerCase();
+
+    const parseNum = (val) => {
+      if (val == null || val === '') return null;
+      const num = parseFloat(String(val).replace(',', '.'));
+      return isFinite(num) ? num : null;
+    };
+
+    const rawLat = parseNum(u.searchParams.get('y'));
+    const rawLng = parseNum(u.searchParams.get('x'));
+    const lat = (rawLat !== null && Math.abs(rawLat) <= 90) ? rawLat : null;
+    const lng = (rawLng !== null && Math.abs(rawLng) <= 180) ? rawLng : null;
+
+    // 1. Прямая ссылка map.kml?map=<slug>&x=...&y=...
+    if (/\/map\.kml$/i.test(u.pathname || '')) {
+      const slug = (u.searchParams.get('map') || '').trim();
+      if (!slug) return null;
+      return {
+        slug,
+        host,
+        lat,
+        lng,
+        isDirectKml: true
+      };
+    }
+
+    // 2. Обычная ссылка вида /map-<slug>/
+    const pathMatch = (u.pathname || '').match(/^\/map-([^/?#]+)/i);
+    if (pathMatch && pathMatch[1]) {
+      return {
+        slug: decodeURIComponent(pathMatch[1]).trim(),
+        host,
+        lat,
+        lng,
+        isDirectKml: false
+      };
+    }
+
+    return null;
+  }
+
+  function extractEtomestoSlug(parsedOrItem) {
+    if (!parsedOrItem) return '';
+    if (typeof parsedOrItem === 'string') {
+      const m = parsedOrItem.trim().match(/^EtoMesto\s*-\s*([^\s\[\]]+)/i);
+      return m && m[1] ? m[1].trim() : '';
+    }
+    if (typeof parsedOrItem === 'object') {
+      if (typeof parsedOrItem.etomestoSlug === 'string' && parsedOrItem.etomestoSlug.trim()) {
+        return parsedOrItem.etomestoSlug.trim();
+      }
+      if (typeof parsedOrItem.name === 'string') {
+        const m = parsedOrItem.name.trim().match(/^EtoMesto\s*-\s*([^\s\[\]]+)/i);
+        if (m && m[1]) return m[1].trim();
+      }
+    }
+    return '';
+  }
+
+  function extractEtomestoHost(item) {
+    if (item && typeof item.etomestoHost === 'string' && /^etomesto\.(com|ru)$/i.test(item.etomestoHost.trim())) {
+      return item.etomestoHost.trim().toLowerCase();
+    }
+    if (item && Array.isArray(item.tiles) && item.tiles.length) {
+      for (let i = 0; i < Math.min(5, item.tiles.length); i++) {
+        const href = item.tiles[i] && item.tiles[i].href;
+        if (typeof href === 'string') {
+          const m = href.match(/^https?:\/\/(?:www\.)?(etomesto\.(?:com|ru))\//i);
+          if (m && m[1]) return m[1].toLowerCase();
+        }
+      }
+    }
+    return 'etomesto.com';
+  }
+
+  function buildEtomestoKmlUrl(slug, lat, lng, host = 'etomesto.com') {
+    const cleanHost = (/^etomesto\.(com|ru)$/i.test(String(host || '').trim()))
+      ? String(host).trim().toLowerCase()
+      : 'etomesto.com';
+    const latNum = isFinite(Number(lat)) ? Number(lat) : 0;
+    const lngNum = isFinite(Number(lng)) ? Number(lng) : 0;
+    return `https://${cleanHost}/map.kml?map=${encodeURIComponent(slug)}&x=${lngNum.toFixed(6)}&y=${latNum.toFixed(6)}&xd=0.000000&yd=0.000000`;
+  }
+
+  function validateEtomestoKmlText(rawText) {
+    if (!rawText || typeof rawText !== 'string') return null;
+    let text = rawText.trim();
+    if (!text) return null;
+
+    if (text.startsWith('{')) {
+      try {
+        const json = JSON.parse(text);
+        if (json && typeof json.contents === 'string') {
+          text = json.contents.trim();
+        } else if (json && json.error) {
+          return null;
+        }
+      } catch (e) {}
+    }
+
+    if (/^\s*(?:<!doctype\s+html|<html[\s>])/i.test(text)) return null;
+    if (!/<kml[\s>]/i.test(text)) return null;
+    if (/(?:captcha|капча|attention required|access denied)/i.test(text) && !/<Document[\s>]/i.test(text)) {
+      return null;
+    }
+    return text;
+  }
+
+  function isApkOrWebViewRuntime() {
+    return (typeof window.Capacitor !== 'undefined') || /wv|Android.*Version\/[0-9.]+/i.test(navigator.userAgent);
+  }
+
+  async function fetchEtomestoKmlDirect(url, signal, timeoutMs = 12000) {
+    if (signal && signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    const CapHttp = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.CapacitorHttp;
+    if (CapHttp && typeof CapHttp.request === 'function') {
+      const res = await CapHttp.request({
+        method: 'GET',
+        url,
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+        responseType: 'text'
+      });
+      if (signal && signal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      if (!res || res.status < 200 || res.status >= 300) {
+        throw new Error(`HTTP ${res ? res.status : 0}`);
+      }
+      const raw = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '');
+      const valid = validateEtomestoKmlText(raw);
+      if (!valid) throw new Error('Ответ не является корректным KML');
+      return valid;
+    }
+
+    return await fetchTextWithTimeout(url, signal, timeoutMs);
+  }
+
+  async function fetchTextWithTimeout(targetUrl, outerSignal, timeoutMs = 12000) {
+    const ctl = new AbortController();
+    let timedOut = false;
+    const onAbort = () => ctl.abort();
+    if (outerSignal) {
+      if (outerSignal.aborted) throw new DOMException('Aborted', 'AbortError');
+      outerSignal.addEventListener('abort', onAbort, { once: true });
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      ctl.abort();
+    }, timeoutMs);
+
+    try {
+      const res = await fetch(targetUrl, { signal: ctl.signal });
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const text = await res.text();
+      const valid = validateEtomestoKmlText(text);
+      if (!valid) {
+        throw new Error('Ответ не содержит корректный KML');
+      }
+      return valid;
+    } catch (err) {
+      if (outerSignal && outerSignal.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      if (timedOut) {
+        throw new Error(`Таймаут (${Math.round(timeoutMs / 1000)} с)`);
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+      if (outerSignal) outerSignal.removeEventListener('abort', onAbort);
+    }
+  }
+
+  async function fetchEtomestoKml(url, signal) {
+    if (signal && signal.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+
+    const enc = encodeURIComponent(url);
+    const isApk = isApkOrWebViewRuntime();
+
+    // В APK/WebView сначала пробуем напрямую
+    if (isApk) {
+      try {
+        return await fetchEtomestoKmlDirect(url, signal, 10000);
+      } catch (err) {
+        if (signal && signal.aborted) throw err;
+      }
+    }
+
+    // Основные прокси проекта (совместимый формат ?url= как в soil.js / wmWrite.js)
+    try {
+      return await Promise.any([
+        fetchTextWithTimeout(`${ETOMESTO_YANDEX_PROXY}?url=${enc}`, signal, 11000),
+        fetchTextWithTimeout(`${ETOMESTO_CF_PROXY}?url=${enc}`, signal, 11000)
+      ]);
+    } catch (err) {
+      if (signal && signal.aborted) throw err;
+    }
+
+    // Резервные публичные CORS-прокси
+    try {
+      return await Promise.any([
+        fetchTextWithTimeout(`https://corsproxy.io/?url=${enc}`, signal, 12000),
+        fetchTextWithTimeout(`https://allorigins.hexlet.app/raw?url=${enc}`, signal, 12000),
+        fetchTextWithTimeout(`https://api.codetabs.com/v1/proxy?quest=${enc}`, signal, 12000)
+      ]);
+    } catch (err) {
+      if (signal && signal.aborted) throw err;
+      throw new Error('Не удалось скачать map.kml с ЭтоМесто (прокси или сервер недоступны)');
+    }
+  }
+
+  async function fetchAndParseEtomestoChunk(url, signal) {
+    const kmlText = await fetchEtomestoKml(url, signal);
+    const parsed = parseKmlGroundOverlay(kmlText);
+    if (parsed && parsed.isMultiTile && Array.isArray(parsed.tiles) && parsed.tiles.length > 0) {
+      return {
+        empty: false,
+        name: parsed.name || '',
+        tiles: parsed.tiles,
+        bounds: parsed.bounds,
+        center: parsed.center,
+        widthMeters: parsed.widthMeters,
+        heightMeters: parsed.heightMeters
+      };
+    }
+    return { empty: true, tiles: [], name: '' };
+  }
+
+  function syncMultiTileItemFromLayer(item) {
+    if (!item || !item.layer || !item.layer._totalBounds) return;
+    const b = item.layer._totalBounds;
+    const s = b.getSouth(), w = b.getWest(), n = b.getNorth(), e = b.getEast();
+    item.bounds = [[s, w], [n, e]];
+    item.center = L.latLng((s + n) / 2, (w + e) / 2);
+    item.heightMeters = Math.abs(n - s) * METERS_PER_DEG_LAT;
+    item.widthMeters = Math.abs(e - w) * getMetersPerDegLng(item.center.lat);
+    item.tiles = item.layer._tiles.map(t => ({
+      href: t.href,
+      bounds: t.bounds,
+      rotation: t.rotation || 0
+    }));
+  }
+
+  function abortableSleep(ms, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal && signal.aborted) {
+        reject(new DOMException('Aborted', 'AbortError'));
+        return;
+      }
+      const timer = setTimeout(() => {
+        if (signal) signal.removeEventListener('abort', onAbort);
+        resolve();
+      }, ms);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(new DOMException('Aborted', 'AbortError'));
+      };
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+    });
+  }
+
+  function emitEtomestoStateChange() {
+    try {
+      window.dispatchEvent(new CustomEvent('wm:etomesto-state'));
+    } catch (e) {}
+    if (typeof window.syncLayersControlExtras === 'function') {
+      window.syncLayersControlExtras();
+    }
+    const listModal = document.getElementById('modal-overlays-list');
+    if (listModal && listModal.classList.contains('open')) {
+      openOverlaysListModal();
+    }
+  }
+
+  function updateEtomestoExpandHud({ id, title, status, pct, mode = 'running' }) {
+    const hud = document.getElementById('etomesto-expand-hud');
+    if (!hud) return;
+    const titleEl = document.getElementById('et-hud-title');
+    const statusEl = document.getElementById('et-hud-status');
+    const fillEl = document.getElementById('et-hud-progress-fill');
+    const btnResume = document.getElementById('et-hud-resume');
+    const btnStop = document.getElementById('et-hud-stop');
+    const btnClose = document.getElementById('et-hud-close');
+
+    if (mode === 'hidden') {
+      hud.hidden = true;
+      etomestoHudOverlayId = null;
+      return;
+    }
+
+    etomestoHudOverlayId = id;
+    hud.hidden = false;
+    if (titleEl && title) titleEl.textContent = title;
+    if (statusEl && status !== undefined) statusEl.textContent = status;
+    if (fillEl && pct !== undefined) fillEl.style.width = `${Math.max(0, Math.min(100, pct))}%`;
+
+    if (mode === 'running') {
+      if (btnResume) btnResume.hidden = true;
+      if (btnStop) btnStop.hidden = false;
+      if (btnClose) btnClose.hidden = true;
+    } else if (mode === 'paused') {
+      if (btnResume) btnResume.hidden = false;
+      if (btnStop) btnStop.hidden = true;
+      if (btnClose) btnClose.hidden = false;
+    } else {
+      if (btnResume) btnResume.hidden = true;
+      if (btnStop) btnStop.hidden = true;
+      if (btnClose) btnClose.hidden = false;
+    }
+  }
+
+  function initEtomestoExpandHud() {
+    const hud = document.getElementById('etomesto-expand-hud');
+    if (!hud || hud._etInited) return;
+    hud._etInited = true;
+
+    document.getElementById('et-hud-stop')?.addEventListener('click', () => {
+      if (etomestoHudOverlayId) stopEtomestoExpand(etomestoHudOverlayId);
+    });
+    document.getElementById('et-hud-resume')?.addEventListener('click', () => {
+      if (etomestoHudOverlayId) expandEtomestoOverlay(etomestoHudOverlayId);
+    });
+    document.getElementById('et-hud-close')?.addEventListener('click', () => {
+      updateEtomestoExpandHud({ mode: 'hidden' });
+    });
+  }
+
+  function isEtomestoExpanding(id) {
+    const job = etomestoExpandJobs.get(id);
+    return !!(job && job.active);
+  }
+
+  function stopEtomestoExpand(id) {
+    const job = etomestoExpandJobs.get(id);
+    if (!job || !job.active) return false;
+    job.stoppedByUser = true;
+    try { job.abortController.abort(); } catch (e) {}
+    return true;
+  }
+
+  function estimateBlockSpanFromItem(item) {
+    if (item && item.etomestoBlockSpan && item.etomestoBlockSpan.dLat > 0 && item.etomestoBlockSpan.dLng > 0) {
+      return { ...item.etomestoBlockSpan };
+    }
+    if (item && Array.isArray(item.tiles) && item.tiles.length > 0 && item.tiles.length <= 750 && Array.isArray(item.bounds)) {
+      const dLat = Math.abs(item.bounds[1][0] - item.bounds[0][0]);
+      const dLng = Math.abs(item.bounds[1][1] - item.bounds[0][1]);
+      if (dLat > 0.0005 && dLng > 0.0005) {
+        return { dLat, dLng };
+      }
+    }
+    if (item && Array.isArray(item.tiles) && item.tiles.length > 0) {
+      const t0 = item.tiles[0];
+      if (t0 && Array.isArray(t0.bounds)) {
+        const tLat = Math.abs(t0.bounds[1][0] - t0.bounds[0][0]);
+        const tLng = Math.abs(t0.bounds[1][1] - t0.bounds[0][1]);
+        if (tLat > 0 && tLng > 0) {
+          return { dLat: tLat * 16, dLng: tLng * 16 };
+        }
+      }
+    }
+    return { dLat: 0.06, dLng: 0.09 };
+  }
+
+  function isPointDeeplyCoveredByTiles(item, lat, lng, stepLat, stepLng) {
+    if (!item || !item.layer || !item.layer._grid) return false;
+    const probes = [
+      [lat, lng],
+      [lat + stepLat * 0.32, lng],
+      [lat - stepLat * 0.32, lng],
+      [lat, lng + stepLng * 0.32],
+      [lat, lng - stepLng * 0.32]
+    ];
+    const grid = item.layer._grid;
+    const gStep = item.layer._gridStep || 0.05;
+
+    for (let p = 0; p < probes.length; p++) {
+      const pLat = probes[p][0];
+      const pLng = probes[p][1];
+      const gx = Math.floor((pLng + 180) / gStep);
+      const gy = Math.floor((pLat + 90) / gStep);
+      const cell = grid.get(gx * 100000 + gy);
+      if (!cell || !cell.length) return false;
+      let hit = false;
+      for (let i = 0; i < cell.length; i++) {
+        const b = cell[i].bbox;
+        if (b && pLat >= b.s && pLat <= b.n && pLng >= b.w && pLng <= b.e) {
+          hit = true;
+          break;
+        }
+      }
+      if (!hit) return false;
+    }
+    return true;
+  }
+
+  async function expandEtomestoOverlay(id) {
+    const item = overlays.get(id);
+    if (!item || !item.isMultiTile || !item.layer) return null;
+
+    const slug = extractEtomestoSlug(item);
+    if (!slug) {
+      WM.ui?.showToast?.('⚠️ Этот KML-слой не содержит идентификатора ЭтоМесто');
+      return null;
+    }
+
+    if (isEtomestoExpanding(id)) {
+      return null;
+    }
+
+    initEtomestoExpandHud();
+    const host = extractEtomestoHost(item);
+    const abortController = new AbortController();
+    const signal = abortController.signal;
+
+    // Если карта уже была завершена и пользователь запускает заново — начинаем с новой волны
+    if (item.etomestoComplete && (!item.etomestoExpandState || !item.etomestoExpandState.queue || !item.etomestoExpandState.queue.length)) {
+      item.etomestoComplete = false;
+      item.etomestoExpandState = null;
+    }
+
+    let state = item.etomestoExpandState;
+    if (!state || !Array.isArray(state.queue) || !state.queue.length) {
+      const span = estimateBlockSpanFromItem(item);
+      const stepLat = Math.max(0.002, span.dLat * ETOMESTO_STEP_OVERLAP);
+      const stepLng = Math.max(0.002, span.dLng * ETOMESTO_STEP_OVERLAP);
+      const seedLat = item.center ? item.center.lat : (map ? map.getCenter().lat : 55.75);
+      const seedLng = item.center ? item.center.lng : (map ? map.getCenter().lng : 37.62);
+
+      state = {
+        seedLat,
+        seedLng,
+        stepLat,
+        stepLng,
+        visited: ['0,0'],
+        queue: [
+          { gx: 0, gy: 1 },
+          { gx: 0, gy: -1 },
+          { gx: 1, gy: 0 },
+          { gx: -1, gy: 0 }
+        ]
+      };
+      item.etomestoExpandState = state;
+    }
+
+    const visitedSet = new Set(Array.isArray(state.visited) ? state.visited : ['0,0']);
+    const job = {
+      abortController,
+      active: true,
+      stoppedByUser: false,
+      stepsDone: 0,
+      maxSteps: ETOMESTO_MAX_STEPS_PER_RUN,
+      addedTiles: 0
+    };
+    etomestoExpandJobs.set(id, job);
+    item.etomestoMode = 'full';
+    emitEtomestoStateChange();
+
+    const saveState = () => {
+      state.visited = Array.from(visitedSet);
+      item.etomestoExpandState = state;
+      saveOverlay(item);
+    };
+
+    const DIRS = [
+      { dx: 0, dy: 1 },  // N
+      { dx: 0, dy: -1 }, // S
+      { dx: 1, dy: 0 },  // E
+      { dx: -1, dy: 0 }  // W
+    ];
+
+    const enqueueNeighbors = (gx, gy) => {
+      for (let i = 0; i < DIRS.length; i++) {
+        const nx = gx + DIRS[i].dx;
+        const ny = gy + DIRS[i].dy;
+        const key = `${nx},${ny}`;
+        if (!visitedSet.has(key)) {
+          visitedSet.add(key);
+          state.queue.push({ gx: nx, gy: ny });
+        }
+      }
+    };
+
+    let consecutiveErrors = 0;
+
+    try {
+      while (state.queue.length > 0 && !signal.aborted && job.stepsDone < job.maxSteps) {
+        const node = state.queue.shift();
+        if (!node) continue;
+
+        const lat = state.seedLat + node.gy * state.stepLat;
+        let lng = state.seedLng + node.gx * state.stepLng;
+        if (lat < -85 || lat > 85) continue;
+        while (lng > 180) lng -= 360;
+        while (lng < -180) lng += 360;
+
+        // Если расширяется крупная уже сшитая карта, пропускаем внутренние гарантированно покрытые ячейки без запроса
+        if (item.tiles && item.tiles.length > 750 && isPointDeeplyCoveredByTiles(item, lat, lng, state.stepLat, state.stepLng)) {
+          enqueueNeighbors(node.gx, node.gy);
+          continue;
+        }
+
+        if (job.stepsDone > 0) {
+          await abortableSleep(ETOMESTO_QUEUE_DELAY_MS, signal);
+        }
+        if (signal.aborted) {
+          state.queue.unshift(node);
+          break;
+        }
+
+        job.stepsDone++;
+        updateEtomestoExpandHud({
+          id,
+          title: `📜 ${item.name || slug}`,
+          status: `Запрос ${job.stepsDone}/${job.maxSteps} (в очереди: ${state.queue.length + 1}) · Тайлов: ${item.tiles ? item.tiles.length : 0} (+${job.addedTiles})`,
+          pct: Math.round((job.stepsDone / job.maxSteps) * 100),
+          mode: 'running'
+        });
+
+        const reqUrl = buildEtomestoKmlUrl(slug, lat, lng, host);
+        let chunk = null;
+        try {
+          chunk = await fetchAndParseEtomestoChunk(reqUrl, signal);
+          consecutiveErrors = 0;
+        } catch (err) {
+          if (signal.aborted || (err && err.name === 'AbortError')) {
+            state.queue.unshift(node);
+            break;
+          }
+          // Однократный повтор при сбое сети
+          try {
+            await abortableSleep(1200, signal);
+            chunk = await fetchAndParseEtomestoChunk(reqUrl, signal);
+            consecutiveErrors = 0;
+          } catch (retryErr) {
+            if (signal.aborted || (retryErr && retryErr.name === 'AbortError')) {
+              state.queue.unshift(node);
+              break;
+            }
+            consecutiveErrors++;
+            if (consecutiveErrors >= 3) {
+              state.queue.unshift(node);
+              saveState();
+              updateEtomestoExpandHud({
+                id,
+                title: `⚠️ Сбой загрузки: ${item.name || slug}`,
+                status: `Остановлено после 3 ошибок сети · Тайлов: ${item.tiles ? item.tiles.length : 0} (+${job.addedTiles})`,
+                pct: Math.round((job.stepsDone / job.maxSteps) * 100),
+                mode: 'paused'
+              });
+              WM.ui?.showToast?.('⚠️ Ошибка сети при загрузке ЭтоМесто — можно продолжить позже', 3000);
+              return { addedTiles: job.addedTiles, stepsDone: job.stepsDone, completed: false, paused: true };
+            }
+            continue;
+          }
+        }
+
+        if (!chunk || chunk.empty || !chunk.tiles || chunk.tiles.length === 0) {
+          // Край карты в этом направлении — ветку останавливаем
+          saveState();
+          continue;
+        }
+
+        if (!item.etomestoBlockSpan && chunk.bounds) {
+          const bLat = Math.abs(chunk.bounds[1][0] - chunk.bounds[0][0]);
+          const bLng = Math.abs(chunk.bounds[1][1] - chunk.bounds[0][1]);
+          if (bLat > 0.0005 && bLng > 0.0005) {
+            item.etomestoBlockSpan = { dLat: bLat, dLng: bLng };
+          }
+        }
+
+        const mergeRes = item.layer.mergeTiles(chunk.tiles);
+        if (mergeRes.addedCount > 0) {
+          job.addedTiles += mergeRes.addedCount;
+          syncMultiTileItemFromLayer(item);
+          enqueueNeighbors(node.gx, node.gy);
+          saveState();
+        } else {
+          // Сервер вернул только уже известные тайлы — достигнут край карты
+          saveState();
+        }
+
+        updateEtomestoExpandHud({
+          id,
+          title: `📜 ${item.name || slug}`,
+          status: `Запрос ${job.stepsDone}/${job.maxSteps} (в очереди: ${state.queue.length}) · Тайлов: ${item.tiles ? item.tiles.length : 0} (+${job.addedTiles})`,
+          pct: Math.round((job.stepsDone / job.maxSteps) * 100),
+          mode: 'running'
+        });
+      }
+
+      if (signal.aborted) {
+        saveState();
+        updateEtomestoExpandHud({
+          id,
+          title: `⏹ Остановлено: ${item.name || slug}`,
+          status: `Получено новых тайлов: +${job.addedTiles} · Всего: ${item.tiles ? item.tiles.length : 0}`,
+          pct: Math.round((job.stepsDone / job.maxSteps) * 100),
+          mode: state.queue.length > 0 ? 'paused' : 'done'
+        });
+        WM.ui?.showToast?.(`⏹ Загрузка «${item.name}» остановлена (+${job.addedTiles} тайлов)`);
+        return { addedTiles: job.addedTiles, stepsDone: job.stepsDone, completed: false, stopped: true };
+      }
+
+      if (state.queue.length > 0) {
+        saveState();
+        updateEtomestoExpandHud({
+          id,
+          title: `⏸ Пауза (лимит ${job.maxSteps}): ${item.name || slug}`,
+          status: `Добавлено +${job.addedTiles} тайлов (всего ${item.tiles ? item.tiles.length : 0}). В очереди ещё ${state.queue.length} зон`,
+          pct: 100,
+          mode: 'paused'
+        });
+        WM.ui?.showToast?.(`⏸ Достигнут лимит ${job.maxSteps} запросов (+${job.addedTiles} тайлов). Нажмите «Продолжить» для докачки`, 3500);
+        return { addedTiles: job.addedTiles, stepsDone: job.stepsDone, completed: false, paused: true };
+      }
+
+      // Очередь полностью исчерпана — карта собрана до краёв
+      item.etomestoComplete = true;
+      item.etomestoExpandState = null;
+      saveOverlay(item);
+      updateEtomestoExpandHud({
+        id,
+        title: `✅ Готово: ${item.name || slug}`,
+        status: `Карта собрана до краёв · Всего тайлов: ${item.tiles ? item.tiles.length : 0} (+${job.addedTiles})`,
+        pct: 100,
+        mode: 'done'
+      });
+      WM.ui?.showToast?.(`✅ Карта «${item.name}» полностью загружена (+${job.addedTiles} тайлов)`, 3200);
+      return { addedTiles: job.addedTiles, stepsDone: job.stepsDone, completed: true };
+    } catch (err) {
+      if (signal.aborted || (err && err.name === 'AbortError')) {
+        saveState();
+        updateEtomestoExpandHud({
+          id,
+          title: `⏹ Остановлено: ${item.name || slug}`,
+          status: `Получено новых тайлов: +${job.addedTiles} · Всего: ${item.tiles ? item.tiles.length : 0}`,
+          pct: Math.round((job.stepsDone / job.maxSteps) * 100),
+          mode: state.queue.length > 0 ? 'paused' : 'done'
+        });
+        return { addedTiles: job.addedTiles, stepsDone: job.stepsDone, completed: false, stopped: true };
+      }
+      throw err;
+    } finally {
+      job.active = false;
+      if (etomestoExpandJobs.get(id) === job) {
+        etomestoExpandJobs.delete(id);
+      }
+      emitEtomestoStateChange();
+    }
+  }
+
+  async function refreshEtomestoOverlayAt(id, centerLatLng) {
+    const item = overlays.get(id);
+    if (!item || !item.isMultiTile || !item.layer) return null;
+    const slug = extractEtomestoSlug(item);
+    if (!slug) return null;
+
+    item.etomestoSlug = slug;
+    const host = extractEtomestoHost(item);
+    item.etomestoHost = host;
+
+    const pt = centerLatLng || (map ? map.getCenter() : item.center);
+    const lat = Number(pt.lat);
+    const lng = Number(pt.lng);
+    const reqUrl = buildEtomestoKmlUrl(slug, lat, lng, host);
+
+    const chunk = await fetchAndParseEtomestoChunk(reqUrl);
+    if (chunk.empty || !chunk.tiles.length) {
+      return { id, name: item.name, addedCount: 0, empty: true, totalCount: item.tiles ? item.tiles.length : 0 };
+    }
+
+    if (!item.etomestoBlockSpan && chunk.bounds) {
+      const bLat = Math.abs(chunk.bounds[1][0] - chunk.bounds[0][0]);
+      const bLng = Math.abs(chunk.bounds[1][1] - chunk.bounds[0][1]);
+      if (bLat > 0.0005 && bLng > 0.0005) {
+        item.etomestoBlockSpan = { dLat: bLat, dLng: bLng };
+      }
+    }
+
+    const res = item.layer.mergeTiles(chunk.tiles);
+    if (res.addedCount > 0) {
+      syncMultiTileItemFromLayer(item);
+    }
+    saveOverlay(item);
+    emitEtomestoStateChange();
+    return { id, name: item.name, addedCount: res.addedCount, empty: false, totalCount: res.totalCount };
+  }
+
+  async function refreshDynamicEtomestoAt(centerLatLng) {
+    const pt = centerLatLng || (map ? map.getCenter() : null);
+    if (!pt) return { layersCount: 0, addedTotal: 0, errors: [], results: [] };
+
+    const targets = [];
+    overlays.forEach(item => {
+      if (!item || !item.isMultiTile || item.visible === false || !item.layer) return;
+      const slug = extractEtomestoSlug(item);
+      if (slug) {
+        item.etomestoSlug = slug;
+        targets.push(item);
+      }
+    });
+
+    if (!targets.length) {
+      return { layersCount: 0, addedTotal: 0, errors: [], results: [] };
+    }
+
+    let addedTotal = 0;
+    const errors = [];
+    const results = [];
+
+    for (let i = 0; i < targets.length; i++) {
+      const it = targets[i];
+      try {
+        const res = await refreshEtomestoOverlayAt(it.id, pt);
+        if (res) {
+          addedTotal += res.addedCount || 0;
+          results.push(res);
+        }
+      } catch (err) {
+        errors.push({ id: it.id, name: it.name, error: (err && err.message) || String(err) });
+      }
+    }
+
+    return {
+      layersCount: targets.length,
+      addedTotal,
+      errors,
+      results
+    };
+  }
+
+  function getEtomestoMetaByLayer(layer) {
+    if (!layer) return null;
+    for (const item of overlays.values()) {
+      if (item && item.isMultiTile && item.layer === layer) {
+        const slug = extractEtomestoSlug(item);
+        if (!slug) return null;
+        const hasResume = !!(item.etomestoExpandState && Array.isArray(item.etomestoExpandState.queue) && item.etomestoExpandState.queue.length > 0);
+        return {
+          id: item.id,
+          name: item.name,
+          slug,
+          host: extractEtomestoHost(item),
+          expanding: isEtomestoExpanding(item.id),
+          hasResume,
+          complete: !!item.etomestoComplete,
+          tilesCount: item.tiles ? item.tiles.length : 0
+        };
+      }
+    }
+    return null;
+  }
+
+  function toggleExpandEtomestoOverlay(id) {
+    if (isEtomestoExpanding(id)) {
+      stopEtomestoExpand(id);
+      return false;
+    }
+    expandEtomestoOverlay(id);
+    return true;
   }
 
   function getOriginalAspect(item) {
@@ -2595,12 +3444,27 @@
 
   function saveOverlay(item) {
     if (item.isMultiTile) {
+      const etSlug = extractEtomestoSlug(item);
+      if (etSlug && !item.etomestoSlug) item.etomestoSlug = etSlug;
+      const cleanTiles = Array.isArray(item.tiles)
+        ? item.tiles.map(t => ({
+            href: t.href,
+            bounds: t.bounds,
+            rotation: t.rotation || 0
+          }))
+        : [];
       dbPut({
         id: item.id,
         name: item.name,
         isMultiTile: true,
-        tiles: item.tiles,
+        tiles: cleanTiles,
         bounds: item.bounds,
+        etomestoSlug: item.etomestoSlug || null,
+        etomestoHost: item.etomestoHost || null,
+        etomestoMode: item.etomestoMode || null,
+        etomestoBlockSpan: item.etomestoBlockSpan || null,
+        etomestoComplete: !!item.etomestoComplete,
+        etomestoExpandState: item.etomestoExpandState || null,
         freeCorners: !!item.freeCorners,
         corners: (item.freeCorners && Array.isArray(item.corners))
           ? item.corners.map(c => ({ lat: c.lat, lng: c.lng }))
@@ -3414,6 +4278,11 @@
     const fileKmlInput = document.getElementById('ov-input-kml');
     const fileKmlMultiInput = document.getElementById('ov-input-kml-multi');
     const kmlMultiStatus = document.getElementById('ov-kml-multi-status');
+    const etomestoUrlInput = document.getElementById('ov-etomesto-url-input');
+    const etomestoUrlPaste = document.getElementById('ov-etomesto-url-paste');
+    const etomestoUrlClear = document.getElementById('ov-etomesto-url-clear');
+    const etomestoUrlInfo = document.getElementById('ov-etomesto-url-info');
+    let activeEtomestoFetchAbort = null;
 
     const btnClearImg = document.getElementById('ov-file-clear');
     const btnClearKml = document.getElementById('ov-kml-clear');
@@ -3530,6 +4399,61 @@
       if (btnSubmit) btnSubmit.disabled = false;
       if (progWrap) progWrap.hidden = true;
       if (progBar) progBar.style.width = '0%';
+      if (activeEtomestoFetchAbort) {
+        try { activeEtomestoFetchAbort.abort(); } catch (e) {}
+        activeEtomestoFetchAbort = null;
+      }
+    }
+
+    function getEtomestoLoadMode() {
+      const checked = document.querySelector('input[name="ov-etomesto-mode"]:checked');
+      return checked ? checked.value : 'ondemand';
+    }
+
+    function setEtomestoLoadMode(mode) {
+      document.querySelectorAll('input[name="ov-etomesto-mode"]').forEach(r => {
+        r.checked = (r.value === (mode || 'ondemand'));
+      });
+    }
+
+    function updateEtomestoUrlPreview() {
+      const raw = etomestoUrlInput ? etomestoUrlInput.value.trim() : '';
+      if (etomestoUrlClear) etomestoUrlClear.hidden = !raw;
+      if (!etomestoUrlInfo) return null;
+
+      if (!raw) {
+        etomestoUrlInfo.hidden = true;
+        etomestoUrlInfo.classList.remove('is-error');
+        etomestoUrlInfo.textContent = '';
+        return null;
+      }
+
+      const parsed = parseEtomestoUrl(raw);
+      if (parsed) {
+        etomestoUrlInfo.hidden = false;
+        etomestoUrlInfo.classList.remove('is-error');
+        const coordsTxt = (parsed.lat !== null && parsed.lng !== null)
+          ? `точка ${parsed.lat.toFixed(4)}, ${parsed.lng.toFixed(4)}`
+          : 'по центру экрана';
+        etomestoUrlInfo.innerHTML = `🗺️ Карта: <b>${escapeHtml(parsed.slug)}</b> (${escapeHtml(parsed.host)}) · ${coordsTxt}`;
+        if (nameInput && (!nameInput.dataset.userEdited || !nameInput.value.trim())) {
+          nameInput.value = `EtoMesto - ${parsed.slug}`;
+          delete nameInput.dataset.userEdited;
+        }
+        // Если введена ссылка, очищаем ранее выбранный файл, чтобы избежать конфликта
+        if (fileKmlMultiInput && fileKmlMultiInput.value) {
+          fileKmlMultiInput.value = '';
+          parsedMultiKml = null;
+          if (btnClearKmlMulti) btnClearKmlMulti.hidden = true;
+          if (kmlMultiStatus) kmlMultiStatus.hidden = true;
+        }
+        return parsed;
+      }
+
+      etomestoUrlInfo.hidden = false;
+      etomestoUrlInfo.classList.add('is-error');
+      etomestoUrlInfo.textContent = '⚠️ Не распознана ссылка ЭтоМесто (пример: https://etomesto.com/map-kuban_krasnodar/?y=45.02&x=38.97)';
+      return null;
     }
 
     function resetAddModalForm() {
@@ -3539,13 +4463,21 @@
       switchImportTab('image');
       resetOfflinePane();
       setImageMode('tiled');
+      setEtomestoLoadMode('ondemand');
 
       if (fileImgInput) fileImgInput.value = '';
       if (fileKmlInput) fileKmlInput.value = '';
       if (fileKmlMultiInput) fileKmlMultiInput.value = '';
+      if (etomestoUrlInput) etomestoUrlInput.value = '';
       if (btnClearImg) btnClearImg.hidden = true;
       if (btnClearKml) btnClearKml.hidden = true;
       if (btnClearKmlMulti) btnClearKmlMulti.hidden = true;
+      if (etomestoUrlClear) etomestoUrlClear.hidden = true;
+      if (etomestoUrlInfo) {
+        etomestoUrlInfo.hidden = true;
+        etomestoUrlInfo.classList.remove('is-error');
+        etomestoUrlInfo.textContent = '';
+      }
       if (fileMetaInfo) {
         fileMetaInfo.hidden = true;
         fileMetaInfo.textContent = '';
@@ -3770,14 +4702,20 @@
       const parsed = preParsed || parseKmlGroundOverlay(text);
       if (parsed && parsed.isMultiTile) {
         parsedMultiKml = parsed;
+        if (etomestoUrlInput && etomestoUrlInput.value) {
+          etomestoUrlInput.value = '';
+          updateEtomestoUrlPreview();
+        }
         if (fromDrop) assignInputFile(fileKmlMultiInput, file);
         if (btnClearKmlMulti) btnClearKmlMulti.hidden = false;
         if (nameInput && (!nameInput.dataset.userEdited || !nameInput.value.trim())) {
           nameInput.value = parsed.name || file.name.replace(/\.[^/.]+$/, '');
           delete nameInput.dataset.userEdited;
         }
+        const etSlug = extractEtomestoSlug(parsed);
         if (kmlMultiStatus) {
-          kmlMultiStatus.textContent = `🌐 Найдено тайлов: ${parsed.tiles.length} шт. (${parsed.center.lat.toFixed(4)}, ${parsed.center.lng.toFixed(4)})`;
+          const etNote = etSlug ? ` · ЭтоМесто (${etSlug})` : '';
+          kmlMultiStatus.textContent = `🌐 Найдено тайлов: ${parsed.tiles.length} шт. (${parsed.center.lat.toFixed(4)}, ${parsed.center.lng.toFixed(4)})${etNote}`;
           kmlMultiStatus.hidden = false;
         }
         WM.ui.showToast(`✅ Найдено ${parsed.tiles.length} тайлов!`);
@@ -3863,6 +4801,30 @@
       parsedMultiKml = null;
       if (btnClearKmlMulti) btnClearKmlMulti.hidden = true;
       if (kmlMultiStatus) kmlMultiStatus.hidden = true;
+    });
+
+    etomestoUrlInput?.addEventListener('input', updateEtomestoUrlPreview);
+
+    etomestoUrlClear?.addEventListener('click', () => {
+      if (etomestoUrlInput) etomestoUrlInput.value = '';
+      updateEtomestoUrlPreview();
+      if (kmlMultiStatus) kmlMultiStatus.hidden = true;
+      etomestoUrlInput?.focus();
+    });
+
+    etomestoUrlPaste?.addEventListener('click', async () => {
+      try {
+        if (navigator.clipboard && navigator.clipboard.readText) {
+          const txt = await navigator.clipboard.readText();
+          if (txt && etomestoUrlInput) {
+            etomestoUrlInput.value = txt.trim();
+            updateEtomestoUrlPreview();
+            return;
+          }
+        }
+      } catch (e) {}
+      etomestoUrlInput?.focus();
+      WM.ui.showToast('Вставьте ссылку в поле ввода');
     });
 
     function resolveInitialGeometry(naturalWidth, naturalHeight) {
@@ -3979,35 +4941,105 @@
       }
       // 1. ВКЛАДКА 2: ОНЛАЙН МУЛЬТИТАЙЛОВЫЙ KML
       if (activeTab === 'kml-tiles') {
-        if (!parsedMultiKml || !parsedMultiKml.isMultiTile) {
-          alert('Пожалуйста, выберите .kml файл многотайловой карты.');
+        const loadMode = getEtomestoLoadMode();
+        const rawUrl = etomestoUrlInput ? etomestoUrlInput.value.trim() : '';
+        let kmlData = (parsedMultiKml && parsedMultiKml.isMultiTile) ? parsedMultiKml : null;
+        let etSlug = kmlData ? extractEtomestoSlug(kmlData) : '';
+        let etHost = kmlData ? extractEtomestoHost(kmlData) : 'etomesto.com';
+
+        if (!kmlData && rawUrl) {
+          const parsedUrl = parseEtomestoUrl(rawUrl);
+          if (!parsedUrl) {
+            alert('Не удалось распознать ссылку ЭтоМесто. Укажите ссылку вида https://etomesto.com/map-.../ или map.kml?map=...');
+            return;
+          }
+
+          const targetPt = (parsedUrl.lat !== null && parsedUrl.lng !== null)
+            ? L.latLng(parsedUrl.lat, parsedUrl.lng)
+            : map.getCenter();
+
+          const kmlUrl = buildEtomestoKmlUrl(parsedUrl.slug, targetPt.lat, targetPt.lng, parsedUrl.host);
+          const ctl = new AbortController();
+          activeEtomestoFetchAbort = ctl;
+
+          if (btnSubmit) btnSubmit.disabled = true;
+          if (kmlMultiStatus) {
+            kmlMultiStatus.textContent = `⏳ Загрузка KML-блока ЭтоМесто (${parsedUrl.slug})…`;
+            kmlMultiStatus.hidden = false;
+          }
+
+          try {
+            const chunk = await fetchAndParseEtomestoChunk(kmlUrl, ctl.signal);
+            if (ctl.signal.aborted) return;
+
+            if (chunk.empty || !chunk.tiles || !chunk.tiles.length) {
+              if (kmlMultiStatus) {
+                kmlMultiStatus.textContent = '⚠️ Сервер ЭтоМесто не вернул тайлов в этой точке — переместите карту в область карты или укажите ссылку с координатами.';
+                kmlMultiStatus.hidden = false;
+              }
+              WM.ui.showToast('⚠️ В выбранной точке нет тайлов этой карты ЭтоМесто', 3200);
+              return;
+            }
+
+            kmlData = chunk;
+            etSlug = parsedUrl.slug;
+            etHost = parsedUrl.host;
+          } catch (err) {
+            if (ctl.signal.aborted || (err && err.name === 'AbortError')) return;
+            const msg = (err && err.message) ? err.message : String(err);
+            if (kmlMultiStatus) {
+              kmlMultiStatus.textContent = `⚠️ Ошибка загрузки ЭтоМесто: ${msg}`;
+              kmlMultiStatus.hidden = false;
+            }
+            WM.ui.showToast(`⚠️ ${msg}`, 3200);
+            return;
+          } finally {
+            if (activeEtomestoFetchAbort === ctl) activeEtomestoFetchAbort = null;
+            if (btnSubmit) btnSubmit.disabled = false;
+          }
+        }
+
+        if (!kmlData || !kmlData.tiles || !kmlData.tiles.length) {
+          alert('Пожалуйста, вставьте ссылку с ЭтоМесто или выберите .kml файл многотайловой карты.');
           return;
         }
 
-        const overlayName = (nameInput?.value.trim()) || parsedMultiKml.name || 'Карта KML';
+        const customName = (nameInput && nameInput.dataset.userEdited && nameInput.value.trim())
+          ? nameInput.value.trim()
+          : '';
+        const overlayName = customName || kmlData.name || (nameInput?.value.trim()) || (etSlug ? `EtoMesto - ${etSlug}` : 'Карта KML');
         const customLayerId = 'kml_layer_' + Date.now();
-        const layerDisplayName = '📜 ' + overlayName;
 
+        const blockSpan = (kmlData.bounds && kmlData.tiles.length <= 750)
+          ? {
+              dLat: Math.abs(kmlData.bounds[1][0] - kmlData.bounds[0][0]),
+              dLng: Math.abs(kmlData.bounds[1][1] - kmlData.bounds[0][1])
+            }
+          : null;
 
         const newOverlayItem = {
           id: customLayerId,
           name: overlayName,
           isMultiTile: true,
-          tiles: parsedMultiKml.tiles,
-          bounds: parsedMultiKml.bounds,
-          center: parsedMultiKml.center,
-          widthMeters: parsedMultiKml.widthMeters,
-          heightMeters: parsedMultiKml.heightMeters,
+          tiles: kmlData.tiles,
+          bounds: kmlData.bounds,
+          etomestoSlug: etSlug || null,
+          etomestoHost: etSlug ? etHost : null,
+          etomestoMode: etSlug ? loadMode : null,
+          etomestoBlockSpan: blockSpan,
+          etomestoComplete: false,
+          etomestoExpandState: null,
+          center: kmlData.center,
+          widthMeters: kmlData.widthMeters,
+          heightMeters: kmlData.heightMeters,
           visible: true,
           opacity: 85,
           blendMode: 'normal',
           layer: null
         };
 
-
-
         registerOverlayOrderKeyTop('ov:' + customLayerId);
-        const kmlLayer = new KmlTileLayer(parsedMultiKml.tiles, parsedMultiKml.bounds, {
+        const kmlLayer = new KmlTileLayer(kmlData.tiles, kmlData.bounds, {
           pane: getOrCreateOverlayPane(newOverlayItem),
           opacity: 0.85,
           blendMode: 'normal',
@@ -4019,14 +5051,37 @@
         overlays.set(customLayerId, newOverlayItem);
         kmlLayer.addTo(map);
 
-        if (WM.layersControl) {
-          WM.layersControl.addOverlay(kmlLayer, layerDisplayName);
+        map.on('overlayadd', (e) => {
+          if (e.layer === kmlLayer) {
+            newOverlayItem.visible = true;
+            localStorage.setItem('wm_layer_vis_' + newOverlayItem.id, 'true');
+            saveOverlay(newOverlayItem);
+          }
+        });
+        map.on('overlayremove', (e) => {
+          if (e.layer === kmlLayer) {
+            newOverlayItem.visible = false;
+            localStorage.setItem('wm_layer_vis_' + newOverlayItem.id, 'false');
+            saveOverlay(newOverlayItem);
+          }
+        });
+
+        if (WM.rebuildBaseLayersControl) {
+          WM.rebuildBaseLayersControl();
+        } else if (WM.layersControl) {
+          WM.layersControl.addOverlay(kmlLayer, '📜 ' + overlayName);
         }
 
-        map.fitBounds(parsedMultiKml.bounds, { padding: [30, 30], maxZoom: 16 });
+        map.fitBounds(kmlData.bounds, { padding: [30, 30], maxZoom: 16 });
         modal.classList.remove('open');
         resetAddModalForm();
-        WM.ui.showToast(`✅ Слой «${overlayName}» добавлен на карту!`);
+
+        if (etSlug && loadMode === 'full') {
+          WM.ui.showToast(`⤢ Стартовый блок «${overlayName}» добавлен — запускаю загрузку всей карты…`);
+          expandEtomestoOverlay(customLayerId);
+        } else {
+          WM.ui.showToast(`✅ Слой «${overlayName}» добавлен (${kmlData.tiles.length} тайлов)!`);
+        }
         return;
       }
 
@@ -4382,6 +5437,20 @@
       urlObj = new URL(url);
     } catch (e) {
       return false;
+    }
+
+    const etParsed = parseEtomestoUrl(url);
+    if (etParsed) {
+      dropHandlerApi.openForTab('kml-tiles', false);
+      const etInp = document.getElementById('ov-etomesto-url-input');
+      if (etInp) {
+        etInp.value = url;
+        etInp.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      if (WM.ui && WM.ui.showToast) {
+        WM.ui.showToast(`📜 Ссылка ЭтоМесто (${etParsed.slug}) готова — нажмите «Поместить на карту»`);
+      }
+      return true;
     }
 
     const pathLower = (urlObj.pathname || '').toLowerCase();
@@ -4815,10 +5884,32 @@
           const isKml = !!item.isMultiTile;
           const isTiled = !!item.isTiledImage;
           const metaText = isKml
-            ? `🌐 KML-тайлы (${item.tiles ? item.tiles.length : 0} шт.) · Прозрачность: ${item.opacity !== undefined ? item.opacity : 85}%`
+            ? (() => {
+                const etSlug = extractEtomestoSlug(item);
+                const cnt = item.tiles ? item.tiles.length : 0;
+                const op = item.opacity !== undefined ? item.opacity : 85;
+                if (etSlug) {
+                  const job = etomestoExpandJobs.get(item.id);
+                  const hasResume = !!(item.etomestoExpandState && Array.isArray(item.etomestoExpandState.queue) && item.etomestoExpandState.queue.length > 0);
+                  let statusTxt = '';
+                  if (job && job.active) statusTxt = ` · ⏳ Загрузка ${job.stepsDone}/${job.maxSteps}`;
+                  else if (hasResume) statusTxt = ` · ⏸ Пауза (${item.etomestoExpandState.queue.length})`;
+                  else if (item.etomestoComplete) statusTxt = ' · ✅ До краёв';
+                  return `🌐 ЭтоМесто (${escapeHtml(etSlug)}) · ${cnt} тайлов · ${op}%${statusTxt}`;
+                }
+                return `🌐 KML-тайлы (${cnt} шт.) · Прозрачность: ${op}%`;
+              })()
             : (isTiled
                 ? `🧩 ${item.origWidth}×${item.origHeight} px (${item.totalTiles || 0} тайлов) · Прозрачность: ${item.opacity}% · Поворот: ${Math.round(item.rotation || 0)}°`
                 : `Прозрачность: ${item.opacity}% · Поворот: ${Math.round(item.rotation || 0)}° · ${Math.round(item.widthMeters)}×${Math.round(item.heightMeters)} м`);
+
+          const etSlug = isKml ? extractEtomestoSlug(item) : '';
+          const etExpanding = isKml && isEtomestoExpanding(item.id);
+          const etHasResume = !!(isKml && item.etomestoExpandState && Array.isArray(item.etomestoExpandState.queue) && item.etomestoExpandState.queue.length > 0);
+          const etExpandBtnLabel = etExpanding ? '⏹ Стоп' : (etHasResume ? '▶ Далее' : '⤢ До краёв');
+          const etExpandBtnTitle = etExpanding
+            ? 'Остановить автоматическое расширение'
+            : (etHasResume ? 'Продолжить расширение карты до краёв' : 'Попытаться загрузить всю карту до краёв');
 
           const iconPrefix = isKml ? '📜 ' : (isTiled ? '🧩 ' : '🗺️ ');
           row.innerHTML = `
@@ -4827,6 +5918,8 @@
               <small class="overlay-list-meta">${metaText}</small>
             </div>
             <div class="overlay-list-actions">
+              ${etSlug ? '<button type="button" class="icon-btn-sm btn-et-here" title="Догрузить кусок ЭтоМесто для центра экрана">🔄 Здесь</button>' : ''}
+              ${etSlug ? `<button type="button" class="icon-btn-sm btn-et-expand ${etExpanding ? 'is-expanding' : ''}" title="${etExpandBtnTitle}">${etExpandBtnLabel}</button>` : ''}
               <button type="button" class="icon-btn-sm btn-vis" title="${item.visible !== false ? 'Скрыть' : 'Показать'}">${item.visible !== false ? '👁️' : '🕶️'}</button>
               ${!isKml ? '<button type="button" class="icon-btn-sm btn-puppet" title="Марионеточная деформация (по точкам)">🪡</button>' : ''}
               ${!isKml ? '<button type="button" class="icon-btn-sm btn-export" title="Экспортировать карту">📦</button>' : ''}
@@ -4835,6 +5928,38 @@
               <button type="button" class="icon-btn-sm btn-del" title="Удалить" style="color:var(--danger);">🗑️</button>
             </div>
           `;
+
+          if (etSlug) {
+            row.querySelector('.btn-et-here')?.addEventListener('click', async (e) => {
+              e.stopPropagation();
+              const btn = e.currentTarget;
+              btn.disabled = true;
+              const prevTxt = btn.textContent;
+              btn.textContent = '⏳';
+              try {
+                const res = await refreshEtomestoOverlayAt(item.id, map ? map.getCenter() : item.center);
+                if (res && res.addedCount > 0) {
+                  WM.ui?.showToast?.(`🔄 «${item.name}»: добавлено тайлов: ${res.addedCount}`);
+                } else if (res && res.empty) {
+                  WM.ui?.showToast?.(`ℹ️ Для центра экрана новых тайлов «${item.name}» не найдено`);
+                } else {
+                  WM.ui?.showToast?.(`✅ Участок «${item.name}» уже покрыт`);
+                }
+              } catch (err) {
+                WM.ui?.showToast?.(`⚠️ ${(err && err.message) || 'Ошибка догрузки ЭтоМесто'}`);
+              } finally {
+                btn.disabled = false;
+                btn.textContent = prevTxt;
+                if (modal.classList.contains('open')) openOverlaysListModal();
+              }
+            });
+
+            row.querySelector('.btn-et-expand')?.addEventListener('click', (e) => {
+              e.stopPropagation();
+              toggleExpandEtomestoOverlay(item.id);
+              if (modal.classList.contains('open')) openOverlaysListModal();
+            });
+          }
 
           appendMoveButtons(row.querySelector('.overlay-list-actions'), key, idx, orderedKeys.length);
 
@@ -5561,6 +6686,22 @@
       saved.forEach(it => {
         // 1. МНОГОТАЙЛОВЫЙ СЛОЙ КАРТЫ (KML)
         if (it.isMultiTile && Array.isArray(it.tiles) && it.bounds) {
+          const etSlug = extractEtomestoSlug(it);
+          if (etSlug && !it.etomestoSlug) {
+            it.etomestoSlug = etSlug;
+          }
+          if (etSlug && !it.etomestoHost) {
+            it.etomestoHost = extractEtomestoHost(it);
+          }
+          if (it.center && it.center.lat !== undefined) {
+            it.center = L.latLng(it.center.lat, it.center.lng);
+          } else if (Array.isArray(it.bounds) && it.bounds.length >= 2) {
+            it.center = L.latLng(
+              (it.bounds[0][0] + it.bounds[1][0]) / 2,
+              (it.bounds[0][1] + it.bounds[1][1]) / 2
+            );
+          }
+
           const kmlLayer = new KmlTileLayer(it.tiles, it.bounds, {
             pane: getOrCreateOverlayPane(it),
             opacity: (it.opacity !== undefined ? it.opacity : 85) / 100,
@@ -5635,6 +6776,7 @@
       syncOverlayZIndices();
       initHudEvents();
       initAddModal();
+      initEtomestoExpandHud();
       initGlobalDragAndDrop();
 
       map.on('zoomend', () => {
@@ -5742,6 +6884,10 @@
 
     deleteOverlay(id) {
       if (!overlays.has(id)) return;
+      stopEtomestoExpand(id);
+      if (etomestoHudOverlayId === id) {
+        updateEtomestoExpandHud({ mode: 'hidden' });
+      }
       const it = overlays.get(id);
 
       if (localStorage.getItem('wm_quick_swap_target') === 'kml:' + id) {
@@ -5814,6 +6960,7 @@
 
     clearAll() {
       overlays.forEach(it => {
+        stopEtomestoExpand(it.id);
         if (it.layer) {
           if (WM.layersControl) WM.layersControl.removeLayer(it.layer);
           if (map && map.hasLayer(it.layer)) map.removeLayer(it.layer);
@@ -5834,6 +6981,7 @@
       });
 
       overlays.clear();
+      updateEtomestoExpandHud({ mode: 'hidden' });
       writeSavedOverlayOrder(readSavedOverlayOrder().filter(k => !k.startsWith('ov:')));
       syncOverlayZIndices();
       activeOverlayId = null;
@@ -5853,6 +7001,18 @@
     registerOrderKeyTop: registerOverlayOrderKeyTop,
     removeOrderKey: removeOverlayOrderKey,
     getNormalizedOverlayOrder,
+
+    parseEtomestoUrl,
+    extractEtomestoSlug,
+    buildEtomestoKmlUrl,
+    fetchEtomestoKml,
+    refreshDynamicEtomestoAt,
+    refreshEtomestoOverlayAt,
+    expandEtomestoOverlay,
+    stopEtomestoExpand,
+    toggleExpandEtomestoOverlay,
+    getEtomestoMetaByLayer,
+    isEtomestoExpanding,
 
     count: () => overlays.size + (WM.offlineArchives && WM.offlineArchives.getArchives ? WM.offlineArchives.getArchives().length : 0),
     isEditing: () => !!activeOverlayId,
