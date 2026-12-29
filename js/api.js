@@ -18,15 +18,39 @@
 
   const SYS_COOLDOWN_MS = 2500; // Мягкий кулдаун для базового профиля
 
-  const ROUTES = {
-    direct: q => 'https://' + H + q,
-    corsproxy: q => 'https://corsproxy.io/?url=' + encodeURIComponent('http://' + H + q),
-    allorigins: q => 'https://api.allorigins.win/raw?url=' + encodeURIComponent('http://' + H + q)
-  };
+  const DEFAULT_YANDEX_PROXY = 'https://functions.yandexcloud.net/d4e100u26krnn0mkl3ma';
 
   const store = {
     get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } },
     set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} }
+  };
+
+  function getYandexProxyBase() {
+    try {
+      const cfgUrl = WM.wmWrite && WM.wmWrite.getConfig && WM.wmWrite.getConfig().yandexProxyUrl;
+      if (cfgUrl && String(cfgUrl).trim()) return String(cfgUrl).trim().replace(/\/+$/, '');
+      const raw = store.get('wm_wm_write_config_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.yandexProxyUrl && String(parsed.yandexProxyUrl).trim()) {
+          return String(parsed.yandexProxyUrl).trim().replace(/\/+$/, '');
+        }
+      }
+    } catch (e) {}
+    return DEFAULT_YANDEX_PROXY;
+  }
+
+  function proxyWikimapiaUrl(targetUrl) {
+    const base = getYandexProxyBase();
+    const sep = base.includes('?') ? '&' : '?';
+    return `${base}${sep}url=${encodeURIComponent(targetUrl)}`;
+  }
+
+  const ROUTES = {
+    direct: q => 'https://' + H + q,
+    yandex: q => proxyWikimapiaUrl('https://' + H + q),
+    corsproxy: q => 'https://corsproxy.io/?url=' + encodeURIComponent('http://' + H + q),
+    allorigins: q => 'https://api.allorigins.win/raw?url=' + encodeURIComponent('http://' + H + q)
   };
 
   let poolList = [];
@@ -204,12 +228,11 @@
 
   function routeOrder() {
     const mode = WM.api.netMode;
-    // ИСПРАВЛЕНО: в режиме 'auto' сначала пробуем прямое соединение, и только при сбое идем в прокси
-    let list = mode === 'direct' 
-      ? ['direct'] 
-      : mode === 'proxy' 
-        ? ['corsproxy', 'allorigins'] 
-        : ['direct', 'corsproxy', 'allorigins'];
+    let list = mode === 'direct'
+      ? ['direct']
+      : mode === 'proxy'
+        ? ['yandex', 'corsproxy', 'allorigins']
+        : ['direct', 'yandex', 'corsproxy', 'allorigins'];
 
     if (lastGood && list.includes(lastGood)) {
       list = [lastGood, ...list.filter(r => r !== lastGood)];
@@ -219,7 +242,7 @@
 
   async function tryRoute(name, q, signal = null) {
     const ctl = new AbortController();
-    const routeTimeout = 7500;
+    const routeTimeout = name === 'direct' ? 5000 : (name === 'yandex' ? 15000 : 8500);
     const timer = setTimeout(() => ctl.abort(), routeTimeout);
 
     if (signal) {
@@ -570,6 +593,9 @@
     hasCustomKey() { return poolList.length > 0; },
     netMode: store.get('wm_net') || 'auto',
     store,
+    getLastRoute() { return lastGood; },
+    getYandexProxyUrl: getYandexProxyBase,
+    proxyUrl: proxyWikimapiaUrl,
 
     getKeyStats(k) {
       if (k === SYS_PROFILE_ID || (!k && this.isMasterActive())) {
