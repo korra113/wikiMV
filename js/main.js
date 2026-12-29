@@ -1344,7 +1344,11 @@ function enforceHiddenLayerSpoilers(visArg) {
         gap: 5px !important;
         min-width: 0 !important;
         flex: 1 1 0% !important;
+        width: auto !important;
         overflow: hidden !important;
+      }
+      .leaflet-control-layers label.wm-lc-analysis-row .wm-lc-etomesto-actions .wm-lc-gear-btn {
+        margin-left: 0 !important;
       }
       .leaflet-control-layers label.wm-lc-analysis-row .wm-lc-analysis-chk {
         flex: 0 0 auto !important;
