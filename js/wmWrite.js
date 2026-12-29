@@ -1837,15 +1837,15 @@
 
     const browserTargets = [
       { url: uploaderUrlHttps, field: 'files[]' },
-      ...(apiPhotoHttps ? [{ url: apiPhotoHttps, field: 'files' }] : []),
-      ...(apiPhotoHttp ? [{ url: apiPhotoHttp, field: 'files' }] : [])
+      ...(apiPhotoHttps ? [{ url: apiPhotoHttps, field: 'files' }] : (!apiPhotoHttps && apiPhotoHttp ? [{ url: apiPhotoHttp, field: 'files' }] : []))
     ];
     const baseTimeout = Math.max(2000, Number(opts.timeoutMs || config.timeoutMs) || DEFAULT_CONFIG.timeoutMs);
 
     let lastBrowserErr = null;
     for (let pi = 0; pi < proxyCandidates.length; pi++) {
       const p = proxyCandidates[pi];
-      const attemptTimeout = baseTimeout;
+      const hasNextProxy = pi < proxyCandidates.length - 1;
+      const attemptTimeout = hasNextProxy ? Math.min(baseTimeout, 18000) : baseTimeout;
 
       for (const tgt of browserTargets) {
         const proxiedUrl = buildProxiedUrl(p.url, tgt.url);
@@ -2317,20 +2317,33 @@
         bodyParams.set('wikipedia', wikiVal);
       }
     }
-    const hasStreetName = placeData.street_name !== undefined && placeData.street_name !== null && String(placeData.street_name).trim() !== '';
-    const hasStreetId = placeData.street_id !== undefined && placeData.street_id !== '' && placeData.street_id !== null;
-    if (hasStreetId) {
-      bodyParams.set('street_id', String(placeData.street_id));
-    } else if (hasStreetName || placeData.clear_address) {
-      bodyParams.set('street_id', '0');
+    if (placeData.website !== undefined && placeData.website !== null) {
+      const siteVal = String(placeData.website).trim();
+      if (siteVal || isEdit) {
+        bodyParams.set('website', siteVal);
+      }
     }
-    if (hasStreetName) {
-      bodyParams.set('street_name', String(placeData.street_name).trim());
-    }
-    if (placeData.building_number !== undefined && placeData.building_number !== null) {
-      const bNum = String(placeData.building_number).trim();
-      if (bNum !== '' || placeData.clear_address || hasStreetId || hasStreetName) {
-        bodyParams.set('building_number', bNum);
+    const hasAddressInput =
+      placeData.street_name !== undefined ||
+      placeData.street_id !== undefined ||
+      placeData.building_number !== undefined ||
+      !!placeData.clear_address;
+    if (hasAddressInput) {
+      const hasStreetName = placeData.street_name !== undefined && placeData.street_name !== null && String(placeData.street_name).trim() !== '';
+      const hasStreetId = placeData.street_id !== undefined && placeData.street_id !== '' && placeData.street_id !== null && String(placeData.street_id) !== '0';
+      if (hasStreetId) {
+        bodyParams.set('street_id', String(placeData.street_id));
+      } else if (hasStreetName || placeData.clear_address) {
+        bodyParams.set('street_id', '0');
+      }
+      if (hasStreetName) {
+        bodyParams.set('street_name', String(placeData.street_name).trim());
+      }
+      if (placeData.building_number !== undefined && placeData.building_number !== null) {
+        const bNum = String(placeData.building_number).trim();
+        if (bNum !== '' || placeData.clear_address || hasStreetId || hasStreetName) {
+          bodyParams.set('building_number', bNum);
+        }
       }
     }
 
@@ -2345,7 +2358,7 @@
       const uniqueIds = Array.from(new Set(tagIds));
       if (uniqueIds.length) {
         bodyParams.set('tags_ids', uniqueIds.join(','));
-      } else if (isEdit) {
+      } else if (isEdit && (placeData.clear_tags || (Array.isArray(rawTags) && rawTags.length === 0))) {
         bodyParams.set('tags_ids', '');
       }
     }
@@ -2359,12 +2372,15 @@
       });
     }
 
-    const buildParamsForPolygon = (polyOverride) => {
+    const buildParamsForPolygon = (polyOverride, extraTitle = '') => {
       const p = new URLSearchParams(bodyParams.toString());
       if (polyOverride === null) {
         p.delete('polygon');
       } else if (typeof polyOverride === 'string' && polyOverride) {
         p.set('polygon', polyOverride);
+      }
+      if (extraTitle && !p.has('title')) {
+        p.set('title', extraTitle);
       }
       p.set('time', computePlaceUpdateTimeParam(p));
       return p;
@@ -2440,10 +2456,12 @@
     }
 
     let lastErr = null;
+    let triedFallbackTitle = false;
     for (const base of bases) {
       const url = `${base}?function=place.update&format=json&key=${encodeURIComponent(apiKey)}`;
-      for (const variant of variants) {
-        const curParams = buildParamsForPolygon(variant.poly);
+      for (let vi = 0; vi < variants.length; vi++) {
+        const variant = variants[vi];
+        const curParams = buildParamsForPolygon(variant.poly, variant.extraTitle || '');
         try {
           let headers = {
             'Content-Type': 'application/x-www-form-urlencoded',
@@ -2468,7 +2486,7 @@
             body,
             capacitorDataType,
             timeoutMs: opts.timeoutMs,
-            minTimeoutMs: 75000,
+            minTimeoutMs: 56000,
             isWrite: true,
             noRetryOnTimeout: true
           });
@@ -2507,9 +2525,16 @@
           if (err.updateCode != null && err.updateCode !== 6 && err.updateCode !== 5) {
             throw err;
           }
+          if (err.isNetworkOrTimeout) {
+            throw err;
+          }
+          if (err.updateCode === 5 && isEdit && !bodyParams.has('title') && placeData._fallbackTitle && !triedFallbackTitle) {
+            triedFallbackTitle = true;
+            variants.splice(vi + 1, 0, { poly: variant.poly, mode: variant.mode, extraTitle: String(placeData._fallbackTitle) });
+          }
         }
       }
-      if (lastErr && lastErr.updateCode != null) {
+      if (lastErr && (lastErr.updateCode != null || lastErr.isNetworkOrTimeout)) {
         throw lastErr;
       }
     }
