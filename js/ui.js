@@ -17912,6 +17912,9 @@ el('button', {
           if (WM.terrainOverlays && WM.terrainOverlays.clearCache) {
             WM.terrainOverlays.clearCache();
           }
+          const etomestoRes = (WM.imageOverlay && typeof WM.imageOverlay.refreshDynamicEtomestoAt === 'function' && WM.map)
+            ? await WM.imageOverlay.refreshDynamicEtomestoAt(WM.map.getCenter())
+            : null;
 
           // 6. Векторные объекты Wikimapia
           if (WM.loader) {
@@ -17929,8 +17932,23 @@ el('button', {
 
           // Информативный отчёт
           const sumRetried = rasterRetried + cadastreRetried + demRetried + treesRetried + roadsRetried;
+          const etomestoAdded = etomestoRes ? (etomestoRes.addedTotal || 0) : 0;
+          const etomestoLayers = etomestoRes ? (etomestoRes.layersCount || 0) : 0;
+          const etomestoErrors = etomestoRes && Array.isArray(etomestoRes.errors) ? etomestoRes.errors.length : 0;
+
           if (WM.ui && WM.ui.showToast) {
-            if (sumRetried > 0) {
+            if (etomestoLayers > 0) {
+              if (etomestoAdded > 0) {
+                const extra = sumRetried > 0 ? ` · прочих тайлов: ${sumRetried}` : '';
+                WM.ui.showToast(`🔄 ЭтоМесто: подгружено новых тайлов: ${etomestoAdded}${extra}`);
+              } else if (etomestoErrors >= etomestoLayers) {
+                WM.ui.showToast('⚠️ Не удалось догрузить ЭтоМесто (проверьте сеть или прокси)');
+              } else if (sumRetried > 0) {
+                WM.ui.showToast(`🔄 Догружено тайлов: ${sumRetried} · ЭтоМесто: участок уже покрыт`);
+              } else {
+                WM.ui.showToast('✅ ЭтоМесто: участок уже покрыт, данные актуальны');
+              }
+            } else if (sumRetried > 0) {
               WM.ui.showToast(`🔄 Догружено недостающих тайлов: ${sumRetried}`);
             } else {
               WM.ui.showToast('✅ Карта и все слои актуальны, данные обновлены');
