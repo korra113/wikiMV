@@ -8022,12 +8022,37 @@ function getExtraWeatherForDate(targetDate, isToday, refLat, refLng) {
       : (streetObj ? String(streetObj.title || streetObj.name || '') : '');
     const rawStId = l.street_id != null ? l.street_id : (streetObj && streetObj.id != null ? streetObj.id : '');
     const streetId = (rawStId !== '' && rawStId != null && String(rawStId) !== '0') ? String(rawStId) : '';
-    const buildingNumber = String(l.housenumber || l.building_number || l.house_number || '');
+    const buildingNumber = String(l.housenumber || l.building_number || l.house_number || l.house_num || l.address_number || '');
     return {
       streetId,
       streetName: streetName.trim(),
       buildingNumber: buildingNumber.trim()
     };
+  }
+
+  function extractDetailWebsite(detail) {
+    if (!detail || typeof detail !== 'object') return '';
+    const direct = String(detail.website || (detail.edit && detail.edit.website) || '').trim();
+    if (direct) return direct;
+    const rawUrl = String(detail.url || '').trim();
+    if (rawUrl && !/wikimapia\.org\//i.test(rawUrl)) return rawUrl;
+    return '';
+  }
+
+  function getDetailEditProtectionNote(detail) {
+    if (!detail || typeof detail !== 'object') return '';
+    const ed = (detail.edit && typeof detail.edit === 'object') ? detail.edit : {};
+    if (detail.is_deleted === 1 || detail.is_deleted === '1' || detail.is_deleted === true || ed.is_deleted === 1 || ed.deleted === true) {
+      return '⚠️ Объект помечен как удалённый на Wikimapia — редактирование может быть отклонено.';
+    }
+    if (
+      detail.is_protected === 1 || detail.is_protected === '1' || detail.is_protected === true ||
+      ed.is_protected === 1 || ed.is_protected === true || ed.protected === true ||
+      ed.can_edit === false || ed.can_edit === 0 || ed.can_edit === '0'
+    ) {
+      return '⚠️ Объект защищён от редактирования — изменения могут быть отклонены для вашего уровня доступа.';
+    }
+    return '';
   }
 
   function extractDetailTags(rawTags) {
@@ -8312,22 +8337,11 @@ function getExtraWeatherForDate(targetDate, isToday, refLat, refLng) {
       if (cardEl) cardEl.classList.add('is-wm-busy');
 
       try {
-        let activeDetail = (cur && cur.obj.id === obj.id && cur.detail)
-          ? cur.detail
-          : (d && d.id != null ? d : null);
-        if (!activeDetail && WM.api && WM.api.place) {
-          activeDetail = await WM.api.place(obj.id, curLang, true)
-            .catch(() => WM.api.place(obj.id, curLang, false));
-          if (cur && cur.obj.id === obj.id && activeDetail) {
-            cur.detail = activeDetail;
-          }
-        }
-        if (!activeDetail || activeDetail.id == null) {
-          throw new Error('Не удалось загрузить данные объекта (описание, категории) — действие отменено для защиты данных');
-        }
-        const payload = buildEditPayloadFromDetail(obj, activeDetail, curLang);
-        delete payload.polygon;
-        payload.photo_actions = [{ action: willRestore ? 0 : 1, photo_id: p.id }];
+        const payload = {
+          place_id: obj.id,
+          language: curLang,
+          photo_actions: [{ action: willRestore ? 0 : 1, photo_id: p.id }]
+        };
         await writeApi.edit_place(obj.id, payload);
         p._wmDeleted = !willRestore;
         if (WM.api && WM.api.setLocalOverride) {
@@ -15001,7 +15015,7 @@ el('button', {
     const submitBtn = $('wm-pe-submit');
     const fieldIds = [
       'wm-pe-title', 'wm-pe-description', 'wm-pe-is-building', 'wm-pe-lang',
-      'wm-pe-wikipedia', 'wm-pe-street-name', 'wm-pe-building-number',
+      'wm-pe-wikipedia', 'wm-pe-website', 'wm-pe-street-name', 'wm-pe-building-number',
       'wm-pe-btn-streets', 'wm-pe-cat-search', 'wm-pe-btn-edit-poly', 'wm-pe-btn-pick-center'
     ];
     fieldIds.forEach(fid => {
@@ -15346,6 +15360,7 @@ el('button', {
     const isBuilding = !!$('wm-pe-is-building')?.checked;
     const language = $('wm-pe-lang')?.value || peState.language || 'ru';
     const wikipedia = ($('wm-pe-wikipedia')?.value || '').trim();
+    const website = ($('wm-pe-website')?.value || '').trim();
 
     const statusEl = $('wm-pe-status');
     const submitBtn = $('wm-pe-submit');
@@ -15409,46 +15424,129 @@ el('button', {
       return;
     }
 
-    const payload = {
-      place_id: peState.mode === 'edit' ? peState.placeId : 0,
-      language,
-      title,
-      description,
-      is_building: isBuilding ? 1 : 0,
-      tags_ids: peState.tags.map(t => Number(t.id)).filter(n => isFinite(n) && n > 0),
-      street_id: streetId,
-      street_name: streetName,
-      building_number: buildingNumber,
-      wikipedia
-    };
+    const curTagsIds = peState.tags.map(t => Number(t.id)).filter(n => isFinite(n) && n > 0);
+    const curTagsSig = peState.tags.map(t => `${t.id ?? ''}:${String(t.title || '').trim()}`).sort().join('|');
+    const pre = peState.preEdit || {};
+
+    const titleChanged = peState.mode !== 'edit' || title !== String(pre.title || '').trim();
+    const descChanged = peState.mode !== 'edit' || description !== String(pre.description || '');
+    const isBuildingChanged = peState.mode !== 'edit' || (isBuilding ? 1 : 0) !== (pre.is_building ? 1 : 0);
+    const wikiChanged = peState.mode !== 'edit' || wikipedia !== String(pre.wikipedia || '').trim();
+    const websiteChanged = peState.mode !== 'edit' || website !== String(pre.website || '').trim();
+    const tagsChanged = peState.mode !== 'edit' || curTagsSig !== String(pre.tagsSig || '');
+    const addressChanged = peState.mode !== 'edit' ||
+      streetName !== String(pre.street || '').trim() ||
+      streetId !== String(pre.street_id || '').trim() ||
+      buildingNumber !== String(pre.housenumber || '').trim();
+    const polyChanged = !!peState.polygonModified;
+    const geomChanged = !!peState.geometryModified;
+    const hasAttrChanges = titleChanged || descChanged || isBuildingChanged || wikiChanged || websiteChanged || tagsChanged || addressChanged;
+
+    if (peState.mode === 'edit' && !hasAttrChanges && !polyChanged && !geomChanged && peState.photos.length === 0) {
+      setStatus('ℹ️ Изменений не обнаружено', 'info');
+      showToast('Изменений не обнаружено');
+      return;
+    }
 
     if (
       peState.mode === 'edit' &&
-      peState.preEdit &&
-      (peState.preEdit.street_id || peState.preEdit.street || peState.preEdit.housenumber) &&
-      !streetId && !streetName && !buildingNumber
+      hasAttrChanges &&
+      navigator.onLine !== false &&
+      WM.api &&
+      typeof WM.api.place === 'function' &&
+      typeof WM.api.getPlaceCacheAge === 'function' &&
+      WM.api.getPlaceCacheAge(peState.placeId, language) > 60000
     ) {
-      payload.clear_address = true;
+      try {
+        const latest = await WM.api.place(peState.placeId, language, true);
+        if (latest && latest.id != null) {
+          const lAddr = extractLocAddress(latest.location || {});
+          const lTagsSig = extractDetailTags(latest.tags || latest.categories || [])
+            .map(t => `${t.id ?? ''}:${String(t.title || '').trim()}`)
+            .sort()
+            .join('|');
+          const conflicts = [];
+          if (titleChanged && String(latest.title || '').trim() !== String(pre.title || '').trim()) conflicts.push('Название');
+          if (descChanged && String(latest.description || '') !== String(pre.description || '')) conflicts.push('Описание');
+          if (tagsChanged && lTagsSig !== String(pre.tagsSig || '')) conflicts.push('Категории');
+          if (wikiChanged && String(latest.wikipedia || '').trim() !== String(pre.wikipedia || '').trim()) conflicts.push('Википедия');
+          if (websiteChanged && extractDetailWebsite(latest) !== String(pre.website || '').trim()) conflicts.push('Веб-сайт');
+          if (addressChanged && (
+            lAddr.streetName !== String(pre.street || '').trim() ||
+            lAddr.buildingNumber !== String(pre.housenumber || '').trim()
+          )) conflicts.push('Адрес');
+          if (conflicts.length > 0) {
+            const proceed = confirm(
+              `Пока вы редактировали объект, на сервере Wikimapia обновились поля: ${conflicts.join(', ')}.\n\nПерезаписать их вашими значениями?`
+            );
+            if (!proceed) return;
+          }
+        }
+      } catch (e) {}
     }
 
-    if (peState.parentId > 0) {
+    const payload = {
+      place_id: peState.mode === 'edit' ? peState.placeId : 0,
+      language,
+      polygonModified: polyChanged,
+      geometryModified: geomChanged
+    };
+
+    if (peState.mode !== 'edit') {
+      payload.title = title;
+      payload.description = description;
+      payload.is_building = isBuilding ? 1 : 0;
+      payload.tags_ids = curTagsIds;
+      payload.street_id = streetId;
+      payload.street_name = streetName;
+      payload.building_number = buildingNumber;
+      payload.wikipedia = wikipedia;
+      if (website) payload.website = website;
+    } else {
+      if (titleChanged) payload.title = title;
+      else payload._fallbackTitle = title;
+
+      if (descChanged) payload.description = description;
+      if (isBuildingChanged) payload.is_building = isBuilding ? 1 : 0;
+      if (wikiChanged) payload.wikipedia = wikipedia;
+      if (websiteChanged) payload.website = website;
+      if (tagsChanged) {
+        payload.tags_ids = curTagsIds;
+        if (curTagsIds.length === 0) payload.clear_tags = true;
+      }
+      if (addressChanged) {
+        payload.street_id = streetId;
+        payload.street_name = streetName;
+        payload.building_number = buildingNumber;
+        if ((pre.street_id || pre.street || pre.housenumber) && !streetId && !streetName && !buildingNumber) {
+          payload.clear_address = true;
+        }
+      }
+      if (!hasAttrChanges && (polyChanged || geomChanged)) {
+        payload.geometryOnly = true;
+      }
+    }
+
+    if (peState.parentId > 0 && (peState.mode !== 'edit' || Number(peState.parentId) !== Number(pre.parent_id || 0))) {
       payload.parent_id = Number(peState.parentId);
     }
 
     if (peState.geomType === 'polygon') {
-      if (peState.mode !== 'edit' || peState.polygonModified) {
+      if (peState.mode !== 'edit' || polyChanged) {
         payload.polygon = peState.polygon.map(p => ({ lat: Number(p.lat), lng: Number(p.lng) }));
       }
     } else if (peState.geomType === 'point') {
-      if (peState.mode !== 'edit' || peState.geometryModified) {
+      if (peState.mode !== 'edit' || geomChanged) {
         payload.point = [Number(peState.lat), Number(peState.lon)];
       }
     } else if (peState.geomType === 'parent') {
-      payload.parent_id = Number(peState.parentId);
-      if (peState.mode !== 'edit' || peState.polygonModified || peState.geometryModified) {
+      if (peState.mode !== 'edit' || Number(peState.parentId) !== Number(pre.parent_id || 0)) {
+        payload.parent_id = Number(peState.parentId);
+      }
+      if (peState.mode !== 'edit' || polyChanged || geomChanged) {
         if (Array.isArray(peState.polygon) && peState.polygon.length >= 3) {
           payload.polygon = peState.polygon.map(p => ({ lat: Number(p.lat), lng: Number(p.lng) }));
-        } else if (peState.geometryModified && isFinite(peState.lat) && isFinite(peState.lon)) {
+        } else if (geomChanged && isFinite(peState.lat) && isFinite(peState.lon)) {
           payload.point = [Number(peState.lat), Number(peState.lon)];
         }
       }
@@ -15512,6 +15610,7 @@ el('button', {
           description,
           is_building: isBuilding ? 1 : 0,
           wikipedia,
+          website,
           tags: tagsList,
           tagsSig: tagsList.map(t => `${t.id ?? ''}:${String(t.title || '').trim()}`).sort().join('|'),
           location: {
@@ -15540,6 +15639,7 @@ el('button', {
           language_iso: language,
           is_building: isBuilding ? 1 : 0,
           wikipedia,
+          website,
           tags: tagsList,
           location: {
             ...baseLoc,
@@ -15737,9 +15837,12 @@ el('button', {
           );
         }
       };
-      const saveRes = (peState.mode === 'edit' && peState.placeId > 0)
-        ? await WM.wmWrite.edit_place(peState.placeId, payload, saveOpts)
-        : await WM.wmWrite.create_place(payload, saveOpts);
+      const skipEditCall = peState.mode === 'edit' && !hasAttrChanges && !polyChanged && !geomChanged && peState.photos.length > 0;
+      const saveRes = skipEditCall
+        ? { id: peState.placeId, code: 20 }
+        : ((peState.mode === 'edit' && peState.placeId > 0)
+            ? await WM.wmWrite.edit_place(peState.placeId, payload, saveOpts)
+            : await WM.wmWrite.create_place(payload, saveOpts));
 
       await finalizeSavedPlace(saveRes);
     } catch (err) {
@@ -15805,8 +15908,23 @@ el('button', {
     $('wm-pe-is-building')?.addEventListener('change', () => {
       if (peState && peState.dirty) peState.dirty.isBuilding = true;
     });
+    const wikiInput = $('wm-pe-wikipedia');
+    if (wikiInput && !$('wm-pe-website')) {
+      const wikiGroup = wikiInput.closest('.field-group, .form-group, label') || wikiInput.parentElement;
+      if (wikiGroup && wikiGroup.parentNode) {
+        const siteGroup = el('div', { class: wikiGroup.className || 'field-group', style: 'margin-top: 8px;' },
+          el('label', { for: 'wm-pe-website', style: 'display:block; font-size:12px; font-weight:600; margin-bottom:4px;', text: '🌐 Веб-сайт (необязательно)' }),
+          el('input', { id: 'wm-pe-website', type: 'url', class: wikiInput.className || 'styled-input', placeholder: 'https://example.com' })
+        );
+        wikiGroup.parentNode.insertBefore(siteGroup, wikiGroup.nextSibling);
+      }
+    }
+
     $('wm-pe-wikipedia')?.addEventListener('input', () => {
       if (peState && peState.dirty) peState.dirty.wikipedia = true;
+    });
+    $('wm-pe-website')?.addEventListener('input', () => {
+      if (peState && peState.dirty) peState.dirty.website = true;
     });
     $('wm-pe-building-number')?.addEventListener('input', () => {
       if (peState && peState.dirty) peState.dirty.address = true;
@@ -16067,23 +16185,39 @@ el('button', {
       ? !!Number(detailObj.is_building)
       : !!(obj && obj.is_building);
     const dWiki = String(detailObj.wikipedia || '');
+    const dSite = extractDetailWebsite(detailObj);
     const dTags = extractDetailTags(detailObj.tags || detailObj.categories || []);
     const dParentId = detailObj.parent_id ? Number(detailObj.parent_id) : 0;
+    const prevPre = peState.preEdit || {};
+    const dTagsSig = dTags.map(t => `${t.id ?? ''}:${String(t.title || '').trim()}`).sort().join('|');
+
+    const dirty = peState.dirty || {};
+    const serverConflictFields = [];
+    if (dirty.title && dTitle !== String(prevPre.title || '')) serverConflictFields.push('Название');
+    if (dirty.description && dDesc !== String(prevPre.description || '')) serverConflictFields.push('Описание');
+    if (dirty.wikipedia && dWiki !== String(prevPre.wikipedia || '')) serverConflictFields.push('Википедия');
+    if (dirty.website && dSite !== String(prevPre.website || '')) serverConflictFields.push('Веб-сайт');
+    if (dirty.tags && dTagsSig !== String(prevPre.tagsSig || '')) serverConflictFields.push('Категории');
+    if (dirty.address && (addr.streetName !== String(prevPre.street || '') || addr.buildingNumber !== String(prevPre.housenumber || ''))) {
+      serverConflictFields.push('Адрес');
+    }
 
     peState.baseDetail = { ...detailObj };
     peState.detailReady = true;
+    peState.protectionNote = getDetailEditProtectionNote(detailObj);
     peState.preEdit = {
       title: dTitle,
       description: dDesc,
       is_building: dIsBld ? 1 : 0,
       wikipedia: dWiki,
-      tagsSig: dTags.map(t => `${t.id ?? ''}:${String(t.title || '').trim()}`).sort().join('|'),
+      website: dSite,
+      parent_id: dParentId,
+      tagsSig: dTagsSig,
       street: addr.streetName,
       street_id: addr.streetId,
       housenumber: addr.buildingNumber
     };
 
-    const dirty = peState.dirty || {};
     if (!dirty.title && $('wm-pe-title')) {
       $('wm-pe-title').value = dTitle;
     }
@@ -16096,6 +16230,9 @@ el('button', {
     }
     if (!dirty.wikipedia && $('wm-pe-wikipedia')) {
       $('wm-pe-wikipedia').value = dWiki;
+    }
+    if (!dirty.website && $('wm-pe-website')) {
+      $('wm-pe-website').value = dSite;
     }
     if (!dirty.address) {
       if ($('wm-pe-street-id')) $('wm-pe-street-id').value = addr.streetId;
@@ -16155,7 +16292,8 @@ el('button', {
         if (WM.cache && WM.cache.applyDetail) WM.cache.applyDetail(cur.obj.id, fresh);
         renderBody();
       }
-      setPeLoadingState({ lockForm: false, lockSubmit: false, statusHtml: '' });
+      const warnHtml = peState.protectionNote ? escapeHtml(peState.protectionNote) : '';
+      setPeLoadingState({ lockForm: false, lockSubmit: false, statusHtml: warnHtml });
     } catch (err) {
       if (!peState || peState.detailReqSeq !== reqSeq) return;
 
@@ -16249,6 +16387,7 @@ el('button', {
       ? !!opts.isBuilding
       : ((detail && detail.is_building !== undefined) ? !!Number(detail.is_building) : !!(obj && obj.is_building));
     const initWiki = opts.wikipedia != null ? opts.wikipedia : ((detail && detail.wikipedia) || '');
+    const initSite = opts.website != null ? opts.website : extractDetailWebsite(detail);
 
     const hasValidDetail = mode !== 'edit' || !!(detail && detail.id != null);
 
@@ -16271,12 +16410,14 @@ el('button', {
       detailReady: hasValidDetail,
       detailRefreshing: false,
       detailReqSeq: 0,
+      protectionNote: mode === 'edit' ? getDetailEditProtectionNote(detail) : '',
       dirty: {
         title: false,
         description: false,
         tags: false,
         isBuilding: false,
         wikipedia: false,
+        website: false,
         address: false
       },
       baseDetail: detail ? { ...detail } : null,
@@ -16285,6 +16426,8 @@ el('button', {
         description: initDesc,
         is_building: initIsBld ? 1 : 0,
         wikipedia: initWiki,
+        website: initSite,
+        parent_id: detail && detail.parent_id ? Number(detail.parent_id) : 0,
         tagsSig: tagsArr.map(t => `${t.id ?? ''}:${String(t.title || '').trim()}`).sort().join('|'),
         street: initStreetName,
         street_id: initStreetId,
@@ -16294,6 +16437,8 @@ el('button', {
         description: '',
         is_building: 0,
         wikipedia: '',
+        website: '',
+        parent_id: 0,
         tagsSig: '',
         street: '',
         street_id: '',
@@ -16328,10 +16473,15 @@ el('button', {
     }
 
     if ($('wm-pe-wikipedia')) $('wm-pe-wikipedia').value = initWiki;
+    if ($('wm-pe-website')) $('wm-pe-website').value = initSite;
     if ($('wm-pe-cat-search')) $('wm-pe-cat-search').value = '';
     if ($('wm-pe-cat-clear')) $('wm-pe-cat-clear').hidden = true;
 
-    setPeLoadingState({ lockForm: false, lockSubmit: false, statusHtml: '' });
+    setPeLoadingState({
+      lockForm: false,
+      lockSubmit: false,
+      statusHtml: peState.protectionNote ? escapeHtml(peState.protectionNote) : ''
+    });
     renderPeAuthSlot();
     renderPeGeometryUI();
     renderPeTagsChips();
