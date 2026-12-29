@@ -448,6 +448,15 @@
         }
       }
 
+      if (patch.website !== undefined) {
+        const srvSite = String(serverData.website || '');
+        const preSite = String(pre.website || '');
+        if (patch.website !== preSite && srvSite === preSite) {
+          serverData.website = patch.website;
+          stillNeeded = true;
+        }
+      }
+
       if (patch.tags !== undefined) {
         const srvTagsSig = tagsSigOf(serverData.tags);
         const preTagsSig = String(pre.tagsSig || '');
@@ -997,7 +1006,7 @@
         function: 'place.getbyid',
         id: nid,
         language: lang,
-        data_blocks: 'main,geometry,photos,comments,location,translate'
+        data_blocks: 'main,geometry,photos,comments,location,translate,edit'
       };
       if (forceRefresh) params._ = Date.now();
 
@@ -1032,7 +1041,7 @@
         function: 'place.getbyid',
         id: nid,
         language: lang,
-        data_blocks: 'main,geometry,photos,comments,location,translate',
+        data_blocks: 'main,geometry,photos,comments,location,translate,edit',
         _: Date.now()
       }, false, signal)
         .then(d => {
