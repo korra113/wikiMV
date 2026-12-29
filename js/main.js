@@ -1535,14 +1535,110 @@ function isAnalysisItemEnabled(id, toCfg) {
       });
     }
 
+    lcContainer.querySelectorAll('.wm-lc-et-expand-btn[data-ov-id]').forEach(btn => {
+      const ovId = btn.dataset.ovId;
+      if (!ovId || !WM.imageOverlay) return;
+      const isExp = WM.imageOverlay.isEtomestoExpanding && WM.imageOverlay.isEtomestoExpanding(ovId);
+      const ov = WM.imageOverlay.getOverlay && WM.imageOverlay.getOverlay(ovId);
+      const hasResume = !!(ov && ov.etomestoExpandState && Array.isArray(ov.etomestoExpandState.queue) && ov.etomestoExpandState.queue.length > 0);
+      btn.classList.toggle('is-expanding', !!isExp);
+      btn.textContent = isExp ? '⏹' : (hasResume ? '▶' : '⤢');
+      btn.title = isExp
+        ? 'Остановить автоматическое расширение ЭтоМесто'
+        : (hasResume ? 'Продолжить загрузку ЭтоМесто до краёв' : 'Попытаться загрузить всю карту ЭтоМесто до краёв');
+    });
+
     if (!skipQuickSwap && window.updateQuickSwapUI) window.updateQuickSwapUI();
   }
   window.syncLayersControlExtras = syncLayersControlExtras;
 
   const GroupedLayersControl = L.Control.Layers.extend({
-    _attachOverlayGear(lbl) {
+    _attachOverlayGear(lbl, layerObj = null) {
       if (!lbl || lbl.classList.contains('wm-lc-disable-wm-row') || lbl.querySelector('.wm-lc-gear-btn')) return;
       const text = srcText(lbl.querySelector('span > span') || lbl.querySelector('span')).trim();
+
+      const etMeta = (layerObj && WM.imageOverlay && typeof WM.imageOverlay.getEtomestoMetaByLayer === 'function')
+        ? WM.imageOverlay.getEtomestoMetaByLayer(layerObj)
+        : null;
+      if (etMeta) {
+        const holder = lbl.firstElementChild;
+        const input = lbl.querySelector('input.leaflet-control-layers-selector');
+        const titleSpan = holder ? holder.querySelector('span') : null;
+        if (holder && input && titleSpan) {
+          lbl.classList.add('wm-lc-analysis-row');
+          lbl.dataset.wmEtomestoId = etMeta.id;
+          lbl.title = `ЭтоМесто (${etMeta.slug}) · ${etMeta.tilesCount} тайлов. Догрузка участка: верхняя кнопка 🔄 или кнопки справа`;
+          holder.classList.add('wm-lc-analysis-main');
+          input.classList.add('wm-lc-analysis-chk');
+          titleSpan.classList.add('wm-lc-analysis-title');
+          const rawTitle = srcText(titleSpan);
+          if (rawTitle && rawTitle.startsWith(' ')) {
+            titleSpan.textContent = rawTitle.trimStart();
+          }
+
+          const actionsWrap = document.createElement('span');
+          actionsWrap.className = 'wm-lc-etomesto-actions';
+
+          const stopEvt = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          };
+
+          const hereBtn = document.createElement('button');
+          hereBtn.type = 'button';
+          hereBtn.className = 'wm-lc-gear-btn wm-lc-et-here-btn';
+          hereBtn.textContent = '🔄';
+          hereBtn.title = 'Подгрузить кусок ЭтоМесто в центре экрана (или верхняя кнопка 🔄)';
+          hereBtn.addEventListener('pointerdown', stopEvt);
+          hereBtn.addEventListener('mousedown', stopEvt);
+          hereBtn.addEventListener('touchstart', stopEvt, { passive: false });
+          hereBtn.addEventListener('click', async (e) => {
+            stopEvt(e);
+            if (hereBtn.disabled) return;
+            hereBtn.disabled = true;
+            hereBtn.classList.add('is-busy');
+            try {
+              const res = await WM.imageOverlay.refreshEtomestoOverlayAt(etMeta.id, map ? map.getCenter() : null);
+              if (WM.ui && WM.ui.showToast) {
+                if (res && res.addedCount > 0) {
+                  WM.ui.showToast(`🔄 «${etMeta.name}»: добавлено тайлов: ${res.addedCount}`);
+                } else if (res && res.empty) {
+                  WM.ui.showToast(`ℹ️ Новых тайлов «${etMeta.name}» в этой точке не найдено`);
+                } else {
+                  WM.ui.showToast(`✅ Участок «${etMeta.name}» уже покрыт`);
+                }
+              }
+            } catch (err) {
+              if (WM.ui && WM.ui.showToast) {
+                WM.ui.showToast(`⚠️ ${(err && err.message) || 'Ошибка догрузки ЭтоМесто'}`);
+              }
+            } finally {
+              hereBtn.disabled = false;
+              hereBtn.classList.remove('is-busy');
+            }
+          });
+
+          const expandBtn = document.createElement('button');
+          expandBtn.type = 'button';
+          expandBtn.className = 'wm-lc-gear-btn wm-lc-et-expand-btn' + (etMeta.expanding ? ' is-expanding' : '');
+          expandBtn.dataset.ovId = etMeta.id;
+          expandBtn.textContent = etMeta.expanding ? '⏹' : (etMeta.hasResume ? '▶' : '⤢');
+          expandBtn.title = etMeta.expanding
+            ? 'Остановить автоматическое расширение ЭтоМесто'
+            : (etMeta.hasResume ? 'Продолжить загрузку ЭтоМесто до краёв' : 'Попытаться загрузить всю карту ЭтоМесто до краёв');
+          expandBtn.addEventListener('pointerdown', stopEvt);
+          expandBtn.addEventListener('mousedown', stopEvt);
+          expandBtn.addEventListener('touchstart', stopEvt, { passive: false });
+          expandBtn.addEventListener('click', (e) => {
+            stopEvt(e);
+            WM.imageOverlay.toggleExpandEtomestoOverlay(etMeta.id);
+          });
+
+          actionsWrap.append(hereBtn, expandBtn);
+          lbl.appendChild(actionsWrap);
+        }
+        return;
+      }
 
       let target = null;
       if (text.includes('WebGL отмывка')) {
@@ -2113,6 +2209,7 @@ function isAnalysisItemEnabled(id, toCfg) {
 
         if (this._overlaysList) {
           let firstWmLbl = null;
+          let hasEtomestoRow = false;
           Array.from(this._overlaysList.children).forEach(lbl => {
             if (lbl.tagName !== 'LABEL') return;
             const text = srcText(lbl.querySelector('span > span') || lbl.querySelector('span')).trim();
@@ -2122,13 +2219,19 @@ function isAnalysisItemEnabled(id, toCfg) {
             if (vis[cat.key] === false) {
               lbl.remove();
             } else {
-              this._attachOverlayGear(lbl);
+              this._attachOverlayGear(lbl, layerObj);
+              if (lbl.dataset.wmEtomestoId) hasEtomestoRow = true;
               if (cat.key === 'wikimapia' && !firstWmLbl) {
                 firstWmLbl = lbl;
               }
-              
             }
           });
+          if (hasEtomestoRow && !this._overlaysList.querySelector('.wm-lc-etomesto-hint')) {
+            const hint = document.createElement('div');
+            hint.className = 'wm-lc-etomesto-hint';
+            hint.textContent = '💡 ЭтоМесто: догрузка куска — верхняя кнопка 🔄 или 🔄 / ⤢ справа от слоя';
+            this._overlaysList.appendChild(hint);
+          }
           if (firstWmLbl) {
             firstWmLbl.before(this._createWikimapiaDisableLabel());
           }
@@ -2183,8 +2286,10 @@ function isAnalysisItemEnabled(id, toCfg) {
         if (vis[key] === false) {
           return; // Спойлер скрыт в настройках (и для base, и для overlay)
         }
+        const inp = lbl.querySelector('input');
+        const layerObj = (inp && this._getLayer && inp.layerId != null) ? this._getLayer(inp.layerId)?.layer : null;
         if (type === 'overlay' || (type === 'base' && WM.baseMapsCatalog && WM.baseMapsCatalog.some(m => m._isOfflineArchive && m.name === text))) {
-          this._attachOverlayGear(lbl);
+          this._attachOverlayGear(lbl, layerObj);
         }
         if (!groups.has(key)) {
           groups.set(key, { ...cat, labels: [] });
@@ -2281,7 +2386,17 @@ function isAnalysisItemEnabled(id, toCfg) {
         if (grp.prefixEl) {
           listDiv.appendChild(grp.prefixEl);
         }
-        grp.labels.forEach(lbl => listDiv.appendChild(lbl));
+        let hasEtomestoInGroup = false;
+        grp.labels.forEach(lbl => {
+          if (lbl.dataset && lbl.dataset.wmEtomestoId) hasEtomestoInGroup = true;
+          listDiv.appendChild(lbl);
+        });
+        if (hasEtomestoInGroup) {
+          const hint = document.createElement('div');
+          hint.className = 'wm-lc-etomesto-hint';
+          hint.textContent = '💡 ЭтоМесто: догрузка куска — верхняя кнопка 🔄 или 🔄 / ⤢ справа от слоя';
+          listDiv.appendChild(hint);
+        }
 
         if (type === 'base' && grp.key === 'user') {
           const actionsBar = document.createElement('div');
