@@ -1002,7 +1002,8 @@
       (Date.now() - directRejectedActions[actionKey] < DIRECT_FAIL_COOLDOWN_MS)
     );
 
-    const tryDirect = (mode === 'direct') || (mode === 'auto' && hasNative && !reqOpts.forceProxy && !isDirectInCooldown() && !isActionRejectedOnDirect);
+    const lastApiRoute = (WM.api && typeof WM.api.getLastRoute === 'function') ? WM.api.getLastRoute() : '';
+    const tryDirect = (mode === 'direct') || (mode === 'auto' && hasNative && !reqOpts.forceProxy && !isDirectInCooldown() && !isActionRejectedOnDirect && lastApiRoute !== 'yandex');
     let directFallbackRes = null;
     let directFallbackErr = null;
 
@@ -1985,20 +1986,44 @@
 
     let blob = null;
     if (isCapacitorRuntime()) {
-      const res = await httpRequest({
-        method: 'GET',
-        url: cleanUrl,
-        action: 'Скачивание фото по ссылке',
-        headers: { 'User-Agent': config.userAgent },
-        responseType: 'arraybuffer',
-        timeoutMs: opts.timeoutMs || 25000
-      });
-      if (!res.ok || !res.rawData) {
-        throw new Error(`Не удалось скачать изображение по ссылке (HTTP ${res.status})`);
+      const apkCandidates = config.proxyMode === 'direct'
+        ? [{ url: cleanUrl, viaProxy: false, proxyId: '' }]
+        : [
+            ...(config.proxyMode === 'auto' ? [{ url: cleanUrl, viaProxy: false, proxyId: '' }] : []),
+            ...getProxyCandidates(config.proxyMode === 'auto' ? 'proxy' : config.proxyMode).map(p => ({
+              url: buildProxiedUrl(p.url, cleanUrl),
+              viaProxy: true,
+              proxyId: p.id
+            }))
+          ];
+      let apkLastErr = null;
+      for (const cand of apkCandidates) {
+        try {
+          const res = await httpRequest({
+            method: 'GET',
+            url: cand.url,
+            action: 'Скачивание фото по ссылке',
+            headers: cand.viaProxy ? {} : { 'User-Agent': config.userAgent },
+            responseType: 'arraybuffer',
+            timeoutMs: opts.timeoutMs || 25000,
+            viaProxy: cand.viaProxy,
+            proxyId: cand.proxyId
+          });
+          if (res.ok && res.rawData) {
+            const bytes = base64ToUint8(res.rawData);
+            const cType = (res.headers && (res.headers['content-type'] || res.headers['Content-Type'])) || 'image/jpeg';
+            if (bytes.length > 128 && !/text\/html/i.test(cType)) {
+              blob = new Blob([bytes], { type: cType.split(';')[0] || 'image/jpeg' });
+              break;
+            }
+          }
+        } catch (err) {
+          apkLastErr = err;
+        }
       }
-      const bytes = base64ToUint8(res.rawData);
-      const cType = (res.headers && (res.headers['content-type'] || res.headers['Content-Type'])) || 'image/jpeg';
-      blob = new Blob([bytes], { type: cType.split(';')[0] || 'image/jpeg' });
+      if (!blob) {
+        throw apkLastErr || new Error('Не удалось скачать изображение по ссылке');
+      }
     } else {
       const candidates = [{ url: cleanUrl, viaProxy: false, proxyId: '' }];
       getProxyCandidates('auto').forEach(p => {
